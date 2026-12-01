@@ -1,0 +1,191 @@
+"""Command line: largeload-screen run | check | template | example."""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from importlib import resources
+from pathlib import Path
+
+from . import __version__
+from .errors import InputError
+
+EXAMPLES = ("ieee39_sites_example.csv",)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "cmd", None):
+        parser.print_help()
+        return 0
+    try:
+        return args.func(args)
+    except InputError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 2
+
+
+def _run(args) -> int:
+    from .network import load_network
+    from .output import summary_text, write_csvs, write_json
+    from .screens import Settings, run_screens
+    from .sites import read_sites
+
+    model = load_network(args.network, dyr=args.dyr, gen_data=args.gen_data)
+    sites = read_sites(args.sites)
+    from .dynamics import DynSettings
+    from .screens import run_dynamic
+
+    settings = Settings(clearing_time_s=args.clearing_time, dv_watch_pct=args.dv_watch, dv_flag_pct=args.dv_flag,
+                        fault_min_kv=args.fault_min_kv, prefault=args.prefault, loss_limit_mw=args.loss_limit)
+    dyn = DynSettings(mode=args.dyn_mode, t_end_s=args.dyn_time, rocof_window_s=args.rocof_window,
+                      load_model=args.dyn_load)
+    if args.dynamic == "auto":
+        dyn.check()          # report bad Screen 4 options before the slower screens run
+    print(f"LargeLoad-Screen {__version__} - network: {model.source}, {len(sites)} site(s)")
+    result = run_screens(model, sites, settings)
+    if args.dynamic == "auto":
+        print("Running Screen 4 (time-domain simulation)...")
+        run_dynamic(model, sites, result, dyn, fault_bus=args.dyn_fault_bus)
+    else:
+        result.dynamic_skipped = "Switched off (--dynamic off)."
+    print(summary_text(result))
+    if args.out:
+        out = Path(args.out)
+        if out.suffix.lower() != ".json":
+            raise InputError("--out must end in .json")
+        write_json(result, out, model.source)
+        print(f"\nResults written to {out}")
+    if args.csv_dir:
+        files = write_csvs(result, args.csv_dir)
+        print(f"CSV files written to {Path(args.csv_dir)} ({len(files)} files)")
+    print("\nNotes:")
+    for n in result.notes + (result.dynamic.notes if result.dynamic is not None else []):
+        print(f"  - {n}")
+    return 0
+
+
+def _check(args) -> int:
+    from .network import load_network
+    from .zbus import build_model
+
+    model = load_network(args.network, dyr=args.dyr, gen_data=args.gen_data)
+    net = model.net
+    print(f"Network: {model.source}")
+    rep = model.import_report
+    if rep is not None:
+        print(f"PSS/E revision: {rep.revision}")
+        for k, v in rep.counts.items():
+            print(f"  {k}: {v}")
+        if rep.source_data:
+            print("Short-circuit data of machines:")
+            for k, v in rep.source_data.items():
+                print(f"  {k}: {v}")
+    else:
+        print(f"  buses: {len(net.bus)}, lines: {len(net.line)}, transformers: {len(net.trafo)}, "
+              f"generators: {len(net.gen) + len(net.sgen)}, loads: {len(net.load)}")
+    zm = build_model(net)
+    print(f"Short-circuit model: {zm.n} node(s), {len(zm.isolated)} isolated bus(es).")
+    ok = True
+    if model.powsybl is not None:
+        from .psse import compare_power_flow
+        cmp = compare_power_flow(net, model.powsybl)
+        if not cmp.converged:
+            print(f"Power-flow comparison: NOT AVAILABLE - {cmp.message}")
+            ok = False
+        else:
+            good = cmp.max_dv_pu <= args.tolerance
+            ok = good
+            print(f"Power-flow comparison with PowSyBl ({cmp.n_buses} buses): largest voltage difference "
+                  f"{cmp.max_dv_pu:.5f} pu at bus {cmp.worst_bus}, largest angle difference "
+                  f"{cmp.max_dangle_deg:.3f} deg -> {'PASS' if good else 'CHECK'} (tolerance {args.tolerance} pu)")
+    print("Notes:")
+    for n in model.notes + zm.notes:
+        print(f"  - {n}")
+    return 0 if ok else 1
+
+
+def _template(args) -> int:
+    from .sites import write_template
+
+    path = Path(args.file)
+    if path.exists() and not args.force:
+        raise InputError(f"{path} already exists (use --force to overwrite).")
+    write_template(path)
+    print(f"Wrote {path}. Edit it, then run: largeload-screen run ieee39 --sites {path}")
+    return 0
+
+
+def _example(args) -> int:
+    folder = Path(args.folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in EXAMPLES:
+        ref = resources.files("largeload_screen") / "data" / name
+        with resources.as_file(ref) as src:
+            shutil.copyfile(src, folder / name)
+    print(f"Copied {len(EXAMPLES)} example file(s) to {folder}. Try:")
+    print(f"  largeload-screen run ieee39 --sites {folder / EXAMPLES[0]} --out results.json")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="largeload-screen",
+                                description="Interconnection screening for large loads such as data centers.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = p.add_subparsers(dest="cmd")
+
+    def net_args(sp):
+        sp.add_argument("network", help="ieee39, or a network file: .raw (PSS/E), .json (pandapower), .m/.mat (MATPOWER)")
+        sp.add_argument("--dyr", help="PSS/E .dyr file (default: same name as the .raw, if present)")
+        sp.add_argument("--gen-data", help="CSV of machine short-circuit data (bus, id, xdss_pu, sn_mva, ...)")
+
+    r = sub.add_parser("run", help="run Screens 1 to 4")
+    net_args(r)
+    r.add_argument("--sites", required=True, help="sites CSV file")
+    r.add_argument("--clearing-time", type=float, default=0.10, metavar="S",
+                   help="assumed fault clearing time, seconds (default 0.10)")
+    r.add_argument("--dv-watch", type=float, default=3.0, metavar="PCT",
+                   help="post-trip voltage change for 'watch', percent (default 3; example value, not a standard)")
+    r.add_argument("--dv-flag", type=float, default=5.0, metavar="PCT",
+                   help="post-trip voltage change for 'flag', percent (default 5; example value, not a standard)")
+    r.add_argument("--fault-min-kv", type=float, default=0.0, metavar="KV",
+                   help="fault only buses at or above this nominal voltage (default: all)")
+    r.add_argument("--prefault", choices=("flat", "powerflow"), default="flat",
+                   help="pre-fault voltage for Screen 2 (default flat = 1.0 pu)")
+    r.add_argument("--loss-limit", type=float, metavar="MW",
+                   help="Screen 3: flag faults that trip more than this many MW (your system's criterion)")
+    r.add_argument("--dynamic", choices=("auto", "off"), default="auto",
+                   help="Screen 4: run when dynamic data are available (default auto)")
+    r.add_argument("--dyn-fault-bus", metavar="BUS",
+                   help="Screen 4: simulate this fault bus instead of the worst one from Screen 3")
+    r.add_argument("--dyn-mode", choices=("fault", "trip"), default="fault",
+                   help="Screen 4: fault plus site trips (default), or the site trips alone")
+    r.add_argument("--dyn-load", choices=("impedance", "power"), default="impedance",
+                   help="Screen 4: load model during the simulation (default impedance; power needs --dyn-mode trip)")
+    r.add_argument("--dyn-time", type=float, default=20.0, metavar="S", help="Screen 4: simulated time (default 20 s)")
+    r.add_argument("--rocof-window", type=float, default=0.5, metavar="S",
+                   help="Screen 4: window for the rate of change of frequency (default 0.5 s)")
+    r.add_argument("--out", help="write results to a .json file")
+    r.add_argument("--csv-dir", help="also write CSV tables to this folder")
+    r.set_defaults(func=_run)
+
+    c = sub.add_parser("check", help="check that a network imports correctly")
+    net_args(c)
+    c.add_argument("--tolerance", type=float, default=0.005, help="power-flow voltage tolerance, pu (default 0.005)")
+    c.set_defaults(func=_check)
+
+    t = sub.add_parser("template", help="write a sites CSV template")
+    t.add_argument("file", nargs="?", default="sites.csv")
+    t.add_argument("--force", action="store_true")
+    t.set_defaults(func=_template)
+
+    e = sub.add_parser("example", help="copy the example sites file to a folder")
+    e.add_argument("folder", nargs="?", default="largeload_examples")
+    e.set_defaults(func=_example)
+    return p
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

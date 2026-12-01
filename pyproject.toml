@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "largeload-screen"
+version = "0.1.0.dev0"
+description = "Interconnection screening for large loads such as data centers: site strength, fault-dip exposure, common-mode trips and load-loss dynamics"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Shaibu Ibrahim, P.E." }]
+keywords = ["power-systems", "large-loads", "data-centers", "ride-through", "interconnection", "short-circuit"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "pandapower>=3.5",
+    "scipy>=1.10",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pypowsybl>=1.10",      # PSS/E .raw import
+    "andes>=2.0",           # Screen 4 time-domain simulation
+    "matpowercaseframes",   # MATPOWER .m import
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyyaml"]
+
+[project.urls]
+Homepage = "https://github.com/ishaibu/largeload-screen"
+Issues = "https://github.com/ishaibu/largeload-screen/issues"
+
+[project.scripts]
+largeload-screen = "largeload_screen.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+largeload_screen = ["data/*.json", "data/*.csv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::FutureWarning",
+    "ignore::DeprecationWarning",
+]

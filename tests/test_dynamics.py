@@ -1,0 +1,186 @@
+"""Screens 3 and 4: common-mode trip and the time-domain load-loss simulation."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from largeload_screen.errors import InputError
+from largeload_screen.network import NetworkModel, load_network
+from largeload_screen.screens import Settings, common_mode, run_dynamic, run_screens
+from largeload_screen.sites import Site, read_sites
+
+from test_hand_calc import three_bus
+
+pytest.importorskip("andes")
+from largeload_screen.dynamics import T_EVENT, DynSettings, _rocof, settled_df_pu  # noqa: E402
+
+DATA = Path(__file__).parent / "data"
+EXAMPLE = Path(__file__).parents[1] / "src" / "largeload_screen" / "data" / "ieee39_sites_example.csv"
+
+
+# ---------------------------------------------------------------- Screen 3 --
+
+def test_common_mode_hand_values():
+    # Three-bus case (see test_hand_calc): SA at A trips for faults at A and B;
+    # SB at B trips for all three faults.
+    model = NetworkModel(three_bus(), "three-bus")
+    sites = [Site("SA", 1, 100.0, 0.0, 0.6, 0.0, 1.0), Site("SB", 2, 80.0, 0.0, 0.4, 0.0, 0.5)]
+    res = run_screens(model, sites, Settings(loss_limit_mw=100))
+    c = res.common
+    assert c.worst_mw == pytest.approx(140.0)          # 100 + 0.5 × 80
+    assert c.worst_fault_bus == 1     # tie with bus 2; mean retained V 0.167 (bus 1) < 0.25 (bus 2)
+    assert c.worst_sites == ["SA", "SB"]
+    assert c.faults_tripping_any == 3
+    assert c.faults_tripping_multiple_sites == 2
+    assert c.co_trip == {"SA": {"SA": 2, "SB": 2}, "SB": {"SA": 2, "SB": 3}}
+    assert [f["fault_bus"] for f in c.faults_over_limit] == [1, 2]   # 140 > 100; bus 3 trips 40
+    assert c.total_site_mw == pytest.approx(140.0)
+
+
+def test_common_mode_no_trips():
+    model = NetworkModel(three_bus(), "three-bus")
+    # rides through 0.2 s at any voltage, longer than the 0.1 s clearing time
+    res = run_screens(model, [Site("S", 1, 10.0, 0.0, 0.5, 0.2, 1.0)])
+    assert res.common.worst_fault_bus is None
+    assert res.common.top_faults == []
+
+
+def test_loss_limit_must_be_positive():
+    with pytest.raises(InputError):
+        Settings(loss_limit_mw=0).check()
+
+
+# ------------------------------------------------------ hand estimate math --
+
+def test_settled_df_piecewise():
+    # no limits reached: x = ΔP / Σgain
+    assert settled_df_pu(0.3, [(10, 1.0), (20, 1.0)]) == pytest.approx(0.01)
+    # one governor has no room; another saturates part way (worked example, IEEE 14-bus)
+    govs = [(20, 0.7167), (20, 0.0), (20, 0.05), (20, 0.4), (20, 0.4)]
+    assert settled_df_pu(0.19, govs) == pytest.approx(0.19 / 80)
+    # saturation: 0.25 = 0.05 + 60 x  ->  x = 0.003333
+    assert settled_df_pu(0.25, govs) == pytest.approx(0.20 / 60)
+    # not enough downward range
+    assert np.isnan(settled_df_pu(5.0, govs))
+
+
+def test_rocof_window():
+    t = np.linspace(0, 5, 501)
+    f = np.where(t < T_EVENT, 60.0, 60.0 + 0.2 * (t - T_EVENT))
+    assert _rocof(t, f, 0.5) == pytest.approx(0.2, rel=1e-6)
+
+
+def test_dyn_settings_checks():
+    with pytest.raises(InputError, match="Constant-power"):
+        DynSettings(mode="fault", load_model="power").check()
+    with pytest.raises(InputError):
+        DynSettings(t_end_s=2).check()
+    with pytest.raises(InputError):
+        DynSettings(rocof_window_s=5).check()
+
+
+# ------------------------------------------------- Screen 4 (simulations) --
+
+@pytest.fixture(scope="module")
+def ieee39():
+    model = load_network("ieee39")
+    sites = read_sites(EXAMPLE)
+    return model, sites, run_screens(model, sites)
+
+
+def test_ieee39_trip_matches_hand_estimates(ieee39):
+    model, sites, res = ieee39
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", rocof_window_s=0.05, t_end_s=30))
+    d = res.dynamic
+    assert d.completed, d.message
+    assert d.mw_tripped == pytest.approx(730.0)
+    assert d.rocof_max_hz_s == pytest.approx(d.rocof_hand_hz_s, rel=0.05)
+    assert d.f_end_hz - d.f0_hz == pytest.approx(d.df_end_hand_hz, rel=0.05)
+
+
+def test_ieee39_fault_mode_runs(ieee39):
+    model, sites, res = ieee39
+    run_dynamic(model, sites, res)
+    d = res.dynamic
+    assert d.completed, d.message
+    assert d.fault_bus == 16 and d.sites_tripped == ["DC-A", "DC-B", "DC-C"]
+    assert d.f_max_hz > d.f0_hz                      # losing load raises frequency
+    assert d.f_end_hz > d.f0_hz
+    assert 0 < d.angle_spread_max_deg < 180
+    assert set(d.series) >= {"t_s", "f_coi_hz", "v_max_pu", "v_bus_16_pu"}
+    assert any("2 event" not in n and "1 event(s) already" in n for n in d.notes)
+
+
+def test_partial_trip_fraction(ieee39):
+    model, sites, res = ieee39
+    # DC-C trips 90 % of 200 MW; simulate the fault at bus 24 where only DC-C trips
+    j = res.dips.fault_buses.index(24)
+    tripped = [res.dips.site_ids[i] for i in np.flatnonzero(res.dips.trips[:, j])]
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power"), fault_bus=24)
+    expect = sum(s.trip_mw for s in sites if s.site_id in tripped)
+    assert res.dynamic.mw_tripped == pytest.approx(expect)
+
+
+def test_raw_case_power_flow_and_hand_estimates(tmp_path):
+    pytest.importorskip("pypowsybl")
+    p = tmp_path / "s.csv"
+    p.write_text("site_id,bus,p_mw,ride_through_v_pu,power_factor\nA,9,8,0.7,0.98\nB,14,5,0.8,0.98\nC,10,6,0.75,1.0\n")
+    model, sites = load_network(str(DATA / "ieee14.raw")), read_sites(p)
+    res = run_screens(model, sites)
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", rocof_window_s=0.05))
+    d = res.dynamic
+    assert d.completed, d.message
+    assert d.pf_max_dv_vs_screen1_pu < 1e-3           # ANDES and pandapower start from the same point
+    assert d.rocof_max_hz_s == pytest.approx(d.rocof_hand_hz_s, rel=0.06)
+    assert d.f_end_hz - d.f0_hz == pytest.approx(d.df_end_hand_hz, rel=0.08)
+    assert any("2 event(s) already in the case were switched off" in n for n in d.notes)
+
+
+def test_screen2_agrees_with_time_domain_at_fault_instant(tmp_path):
+    pytest.importorskip("pypowsybl")
+    p = tmp_path / "s.csv"
+    p.write_text("site_id,bus,p_mw,ride_through_v_pu,power_factor\nA,9,8,0.7,0.98\nB,14,5,0.8,0.98\nC,10,6,0.75,1.0\n")
+    model, sites = load_network(str(DATA / "ieee14.raw")), read_sites(p)
+    res = run_screens(model, sites, Settings(prefault="powerflow"))
+    for fb in (4, 5):
+        run_dynamic(model, sites, res, DynSettings(mode="fault", t_end_s=5), fault_bus=fb)
+        d = res.dynamic
+        k = np.searchsorted(d.series["t_s"], T_EVENT, side="right")     # first point after the fault
+        j = res.dips.fault_buses.index(fb)
+        for i, s in enumerate(sites):
+            v_td = float(d.series[f"v_bus_{int(s.bus)}_pu"][k])
+            v_s2 = float(res.dips.retained[i, j])
+            assert abs(v_td - v_s2) < 0.03
+            assert v_s2 <= v_td + 0.005                  # the classical screen is the lower (conservative) one
+
+
+def test_initialization_failure_is_reported(tmp_path):
+    pytest.importorskip("pypowsybl")
+    p = tmp_path / "s.csv"     # 75 MW on a 259 MW system: exciters hit limits at the start
+    p.write_text("site_id,bus,p_mw,ride_through_v_pu,power_factor\nA,9,30,0.7,0.98\nB,14,20,0.8,0.98\nC,10,25,0.75,1.0\n")
+    model, sites = load_network(str(DATA / "ieee14.raw")), read_sites(p)
+    res = run_screens(model, sites)
+    run_dynamic(model, sites, res, DynSettings(mode="trip", t_end_s=5))
+    assert not res.dynamic.completed
+    assert "did not initialize" in res.dynamic.message
+
+
+def test_screen4_skipped_without_dynamic_data(tmp_path):
+    pytest.importorskip("pypowsybl")
+    p = tmp_path / "s.csv"
+    p.write_text("site_id,bus,p_mw,ride_through_v_pu\nA,16,100,0.7\n")
+    model, sites = load_network(str(DATA / "ieee39_v35.raw")), read_sites(p)
+    res = run_screens(model, sites)
+    run_dynamic(model, sites, res)
+    assert res.dynamic is None and "version 35" in res.dynamic_skipped
+    model = load_network(str(DATA / "ieee39.raw"))       # no .dyr next to it
+    res = run_screens(model, sites)
+    run_dynamic(model, sites, res)
+    assert res.dynamic is None and ".dyr" in res.dynamic_skipped
+
+
+def test_unknown_dyn_fault_bus(ieee39):
+    model, sites, res = ieee39
+    with pytest.raises(InputError, match="not one of the screened"):
+        run_dynamic(model, sites, res, fault_bus=999)

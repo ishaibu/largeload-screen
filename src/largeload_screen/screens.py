@@ -1,0 +1,400 @@
+"""Screen 1 (site strength) and Screen 2 (fault-dip exposure).
+
+Screen 1, for each site:
+    scmva          three-phase short-circuit level at the site bus, MVA (classical model)
+    x_over_r       X/R ratio of the Thevenin impedance
+    scr_load       scmva / site MW. Shown for context; there is no industry threshold
+                   for loads, so it is not flagged.
+    dv_inst_pct    estimated instantaneous voltage rise at the site bus if the site
+                   trips, from the Thevenin impedance: ΔV ≈ (P·R + Q·X) / S_base
+                   (sources behind sub-transient reactance, before any control acts)
+    dv_dp, dv_dq   voltage sensitivity at the site bus from the power flow,
+                   % per 100 MW and % per 100 Mvar of added site demand
+    dv_trip_poi_pct, dv_trip_max_pct
+                   steady-state voltage change after the site trips, from the power
+                   flow (generators hold their voltage set points, reactive limits
+                   enforced; transformer taps and switched shunts do not move), at
+                   the site bus and the largest change at any bus
+    flag           'flag' / 'watch' / 'ok' by comparing the larger of the post-trip
+                   voltage changes with the user's limits
+
+Screen 2, for each pair (site k, fault bus f): retained voltage at k during a
+three-phase bolted fault at f (see zbus.py). The site trips when
+    retained voltage < ride_through_v_pu  AND  clearing time > ride_through_t_s.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import warnings
+from dataclasses import asdict, dataclass, field
+
+import numpy as np
+
+from .errors import InputError
+from .sites import Site
+from .zbus import S_BASE_MVA, ImpedanceModel, build_model
+
+
+@dataclass
+class Settings:
+    clearing_time_s: float = 0.10      # assumed normal clearing time of a transmission fault
+    dv_watch_pct: float = 3.0          # EXAMPLE limits, not from a standard: use your utility's criteria
+    dv_flag_pct: float = 5.0
+    fault_min_kv: float = 0.0          # fault only buses at or above this nominal voltage
+    prefault: str = "flat"             # "flat" (1.0 pu) or "powerflow"
+    loss_limit_mw: float | None = None  # optional: flag faults that trip more than this (user value)
+
+    def check(self) -> None:
+        if self.clearing_time_s <= 0:
+            raise InputError("--clearing-time must be greater than 0 seconds.")
+        if not 0 < self.dv_watch_pct <= self.dv_flag_pct:
+            raise InputError("Voltage-change limits must satisfy 0 < watch <= flag.")
+        if self.prefault not in ("flat", "powerflow"):
+            raise InputError("--prefault must be 'flat' or 'powerflow'.")
+        if self.fault_min_kv < 0:
+            raise InputError("--fault-min-kv cannot be negative.")
+        if self.loss_limit_mw is not None and self.loss_limit_mw <= 0:
+            raise InputError("--loss-limit must be greater than 0 MW.")
+
+
+@dataclass
+class StrengthRow:
+    site_id: str
+    bus: object
+    p_mw: float
+    q_mvar: float
+    scmva: float
+    x_over_r: float | None
+    scr_load: float
+    dv_inst_pct: float
+    dv_dp_pct_per_100mw: float
+    dv_dq_pct_per_100mvar: float
+    v_pre_pu: float
+    dv_trip_poi_pct: float
+    dv_trip_max_pct: float
+    dv_trip_max_bus: object
+    flag: str
+
+
+@dataclass
+class DipResult:
+    fault_buses: list                      # bus numbers, in matrix column order
+    fault_kv: list[float]
+    retained: np.ndarray                   # sites x faults, pu
+    trips: np.ndarray                      # sites x faults, bool
+    site_ids: list[str]
+    site_trip_mw: list[float]
+    notes: list[str] = field(default_factory=list)
+
+    def site_summary(self) -> list[dict]:
+        out = []
+        for i, sid in enumerate(self.site_ids):
+            tripping = [self.fault_buses[j] for j in np.flatnonzero(self.trips[i])]
+            order = np.argsort(self.retained[i])
+            out.append({
+                "site_id": sid,
+                "faults_screened": len(self.fault_buses),
+                "faults_that_trip": len(tripping),
+                "share_of_faults_pct": round(100.0 * len(tripping) / max(len(self.fault_buses), 1), 1),
+                "tripping_fault_buses": tripping,
+                "lowest_retained_v_pu": [(self.fault_buses[j], round(float(self.retained[i, j]), 4))
+                                         for j in order[:5]],
+            })
+        return out
+
+    def fault_summary(self) -> list[dict]:
+        out = []
+        for j, fb in enumerate(self.fault_buses):
+            hit = np.flatnonzero(self.trips[:, j])
+            out.append({
+                "fault_bus": fb,
+                "kv": self.fault_kv[j],
+                "sites_tripped": [self.site_ids[i] for i in hit],
+                "mw_tripped": round(float(sum(self.site_trip_mw[i] for i in hit)), 3),
+            })
+        return out
+
+
+@dataclass
+class ScreenResult:
+    strength: list[StrengthRow]
+    dips: DipResult
+    settings: Settings
+    notes: list[str]
+    common: object = None              # CommonModeResult (Screen 3)
+    dynamic: object = None             # dynamics.DynResult (Screen 4), or None
+    dynamic_skipped: str = ""          # why Screen 4 did not run
+    pf_voltages: dict = field(default_factory=dict, repr=False)
+
+    def to_dict(self) -> dict:
+        return {
+            "settings": asdict(self.settings),
+            "screen1_site_strength": [asdict(r) for r in self.strength],
+            "screen2_fault_dip_exposure": {
+                "sites": self.dips.site_summary(),
+                "faults": self.dips.fault_summary(),
+                "retained_voltage_pu": {
+                    "sites": self.dips.site_ids,
+                    "fault_buses": self.dips.fault_buses,
+                    "values": np.round(self.dips.retained, 4).tolist(),
+                },
+            },
+            "screen3_common_mode": self.common.to_dict() if self.common else None,
+            "screen4_load_loss_dynamics": (self.dynamic.to_dict() if self.dynamic is not None
+                                           else {"skipped": self.dynamic_skipped}),
+            "notes": self.notes,
+        }
+
+
+@dataclass
+class CommonModeResult:
+    """Screen 3: demand that one fault can trip at several sites at once."""
+
+    worst_fault_bus: object
+    worst_mw: float
+    worst_sites: list[str]
+    total_site_mw: float
+    faults_tripping_any: int
+    faults_tripping_multiple_sites: int
+    top_faults: list[dict]
+    co_trip: dict                     # site -> {site: number of faults that trip both}
+    loss_limit_mw: float | None
+    faults_over_limit: list[dict]
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def common_mode(dips: DipResult, loss_limit_mw: float | None = None, top: int = 10) -> CommonModeResult:
+    """Screen 3 from the Screen 2 trip matrix.
+
+    For every fault: the MW tripped is the sum of trip_fraction × p_mw over the
+    sites whose retained voltage falls below their ride-through threshold.
+    Ties in MW are broken by the number of sites, then by the deepest average dip.
+    The co-trip table counts, for each pair of sites, the faults that trip both.
+    """
+    faults = dips.fault_summary()
+    # Rank by MW tripped, then by number of sites, then by the deepest average dip
+    # (lowest mean retained voltage over all sites), then by bus order.
+    mean_v = dips.retained.mean(axis=0)
+    order = {f["fault_bus"]: j for j, f in enumerate(faults)}
+    ranked = sorted(faults, key=lambda f: (-f["mw_tripped"], -len(f["sites_tripped"]),
+                                           round(float(mean_v[order[f["fault_bus"]]]), 9), order[f["fault_bus"]]))
+    worst = ranked[0]
+    trips = dips.trips.astype(int)
+    both = trips @ trips.T
+    co = {a: {b: int(both[i, j]) for j, b in enumerate(dips.site_ids)} for i, a in enumerate(dips.site_ids)}
+    over = [f for f in ranked if loss_limit_mw is not None and f["mw_tripped"] > loss_limit_mw]
+    return CommonModeResult(
+        worst_fault_bus=worst["fault_bus"] if worst["mw_tripped"] > 0 else None,
+        worst_mw=worst["mw_tripped"], worst_sites=worst["sites_tripped"],
+        total_site_mw=round(float(sum(dips.site_trip_mw)), 3),
+        faults_tripping_any=sum(1 for f in faults if f["sites_tripped"]),
+        faults_tripping_multiple_sites=sum(1 for f in faults if len(f["sites_tripped"]) > 1),
+        top_faults=[f for f in ranked[:top] if f["mw_tripped"] > 0],
+        co_trip=co, loss_limit_mw=loss_limit_mw, faults_over_limit=over)
+
+
+def run_screens(model, sites: list[Site], settings: Settings | None = None) -> ScreenResult:
+    """Run Screens 1 and 2 for all sites on a NetworkModel."""
+    settings = settings or Settings()
+    settings.check()
+    net = model.net
+    site_bus = [model.bus_index(s.bus) for s in sites]
+    for s, b in zip(sites, site_bus):
+        if not bool(net.bus.at[b, "in_service"]):
+            raise InputError(f"Site {s.site_id}: bus {s.bus} is out of service.")
+    zm = build_model(net)
+    notes = list(model.notes) + list(zm.notes)
+    rows_z = {b: zm.row(b) for b in set(site_bus)}
+
+    pf = _PowerFlow(net, sites, site_bus)
+    strength = []
+    for s, b in zip(sites, site_bus):
+        zrow = rows_z[b]
+        zkk = complex(zrow[zm.pos[b]])
+        scmva = S_BASE_MVA / abs(zkk)
+        xr = (zkk.imag / zkk.real) if zkk.real > 1e-12 else None
+        dv_inst = 100.0 * (s.trip_mw * zkk.real + s.trip_mvar * zkk.imag) / S_BASE_MVA
+        sens = pf.sensitivity(s, b)
+        trip = pf.trip(s, b)
+        worst = max(abs(trip["dv_poi_pct"]), abs(trip["dv_max_pct"]))
+        flag = "flag" if worst > settings.dv_flag_pct else "watch" if worst > settings.dv_watch_pct else "ok"
+        strength.append(StrengthRow(
+            site_id=s.site_id, bus=model.bus_label(b), p_mw=s.p_mw, q_mvar=round(s.q_mvar, 3),
+            scmva=round(scmva, 1), x_over_r=round(xr, 2) if xr is not None else None,
+            scr_load=round(scmva / s.p_mw, 2), dv_inst_pct=round(dv_inst, 2),
+            dv_dp_pct_per_100mw=round(sens["dv_dp"], 3), dv_dq_pct_per_100mvar=round(sens["dv_dq"], 3),
+            v_pre_pu=round(pf.v_base[b], 4), dv_trip_poi_pct=round(trip["dv_poi_pct"], 2),
+            dv_trip_max_pct=round(trip["dv_max_pct"], 2), dv_trip_max_bus=model.bus_label(trip["max_bus"]),
+            flag=flag))
+    notes += pf.notes
+
+    dips = fault_dips(model, zm, sites, site_bus, rows_z, settings,
+                      v_pre=pf.v_complex if settings.prefault == "powerflow" else None)
+    notes += dips.notes
+    notes.append(f"Ride-through check uses an assumed fault clearing time of {settings.clearing_time_s:g} s for every "
+                 "fault. Bus faults only; faults along lines are not screened in this release.")
+    notes.append("Screen 2 uses the initial (sub-transient) voltage dip. During a longer fault the voltage can sag "
+                 "further as machine fluxes decay (up to 0.08 pu in the IEEE 14-bus check), so treat sites within about 0.1 pu of their threshold as possibly exposed.")
+    notes.append(f"Post-trip voltage-change limits {settings.dv_watch_pct:g}% (watch) and {settings.dv_flag_pct:g}% "
+                 "(flag) are user settings, not values from a standard.")
+    common = common_mode(dips, settings.loss_limit_mw)
+    if settings.loss_limit_mw is not None:
+        notes.append(f"Screen 3 loss limit {settings.loss_limit_mw:g} MW is a user setting.")
+    pf_v = {model.bus_label(b): float(pf.v_base[b]) for b in net.bus.index if b in pf.v_base.index}
+    return ScreenResult(strength, dips, settings, notes, common=common, pf_voltages=pf_v)
+
+
+def fault_dips(model, zm: ImpedanceModel, sites, site_bus, rows_z, settings: Settings, v_pre=None) -> DipResult:
+    net = model.net
+    diag = zm.diag()
+    # one fault location per matrix position (buses joined by bus-tie switches are one node)
+    cols, seen = [], set()
+    for b in sorted(zm.pos):
+        p = zm.pos[b]
+        name = net.bus.at[b, "name"]
+        if p in seen or (isinstance(name, str) and name.startswith("star ")):
+            continue
+        if float(net.bus.at[b, "vn_kv"]) < settings.fault_min_kv:
+            continue
+        seen.add(p)
+        cols.append(b)
+    if not cols:
+        raise InputError("No fault buses left to screen (check --fault-min-kv).")
+    fpos = np.array([zm.pos[b] for b in cols])
+    zff = diag[fpos]
+    retained = np.empty((len(sites), len(cols)))
+    for i, b in enumerate(site_bus):
+        zkf = rows_z[b][fpos]
+        if v_pre is None:
+            v = 1.0 - zkf / zff
+        else:
+            vk0 = v_pre[b]
+            vf0 = np.array([v_pre[c] for c in cols])
+            v = vk0 - zkf / zff * vf0
+        retained[i] = np.abs(v)
+    retained = np.clip(retained, 0.0, None)
+    v_thr = np.array([s.ride_through_v_pu for s in sites])[:, None]
+    t_thr = np.array([s.ride_through_t_s for s in sites])[:, None]
+    trips = (retained < v_thr) & (settings.clearing_time_s > t_thr)
+    notes = [f"Screen 2 faulted {len(cols)} bus(es) with a {'flat 1.0 pu' if v_pre is None else 'power-flow'} "
+             "pre-fault voltage."]
+    return DipResult(
+        fault_buses=[model.bus_label(b) for b in cols],
+        fault_kv=[float(net.bus.at[b, "vn_kv"]) for b in cols],
+        retained=retained, trips=trips, site_ids=[s.site_id for s in sites],
+        site_trip_mw=[s.trip_mw for s in sites], notes=notes)
+
+
+class _PowerFlow:
+    """Power flows with every site's demand added to the network."""
+
+    def __init__(self, net, sites, site_bus):
+        import pandapower as pp
+
+        self.pp = pp
+        self.work = copy.deepcopy(net)
+        self.load_idx = {}
+        for s, b in zip(sites, site_bus):
+            self.load_idx[s.site_id] = pp.create_load(self.work, b, p_mw=s.p_mw, q_mvar=s.q_mvar,
+                                                      name=f"site {s.site_id}")
+        self._run(init="auto")
+        self.v_base = self.work.res_bus["vm_pu"].copy()
+        va = np.deg2rad(self.work.res_bus["va_degree"])
+        self.v_complex = (self.work.res_bus["vm_pu"] * np.exp(1j * va)).to_dict()
+        self._saved = self.work.res_bus.copy()
+        self.notes = ["Power flows: all sites added at full demand; generator reactive limits enforced; "
+                      "transformer taps and switched shunts held at their case positions."]
+
+    def _run(self, init="results"):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                self.pp.runpp(self.work, enforce_q_lims=True, init=init, max_iteration=30, numba=False)
+        except Exception:
+            if init == "auto":
+                raise InputError("The power flow does not solve with all sites added at full demand. "
+                                 "Reduce the site MW, or check the base case.") from None
+            raise InputError("A power flow did not solve while testing a site. The site may be too large "
+                             "for its location.") from None
+
+    def _with(self, site_id, dp=0.0, dq=0.0, scale=1.0):
+        i = self.load_idx[site_id]
+        p0, q0 = self.work.load.at[i, "p_mw"], self.work.load.at[i, "q_mvar"]
+        self.work.load.at[i, "p_mw"] = p0 * scale + dp
+        self.work.load.at[i, "q_mvar"] = q0 * scale + dq
+        try:
+            self._run()
+            return self.work.res_bus["vm_pu"].copy()
+        finally:
+            self.work.load.at[i, "p_mw"], self.work.load.at[i, "q_mvar"] = p0, q0
+            self.work.res_bus = self._saved.copy()
+
+    def sensitivity(self, s, b) -> dict:
+        step = max(0.01 * s.p_mw, 1.0)
+        vp = self._with(s.site_id, dp=step)
+        vq = self._with(s.site_id, dq=step)
+        to_pct_per_100 = 100.0 * 100.0 / step
+        return {"dv_dp": (vp[b] - self.v_base[b]) * to_pct_per_100,
+                "dv_dq": (vq[b] - self.v_base[b]) * to_pct_per_100}
+
+    def trip(self, s, b) -> dict:
+        v = self._with(s.site_id, scale=1.0 - s.trip_fraction)
+        dv = (v - self.v_base) * 100.0
+        k = dv.abs().idxmax()
+        return {"dv_poi_pct": float(dv[b]), "dv_max_pct": float(dv[k]), "max_bus": int(k)}
+
+
+def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=None, fault_bus=None) -> None:
+    """Screen 4: simulate the worst common-mode event (or the fault at `fault_bus`).
+
+    Stores the DynResult in result.dynamic, or the reason it was skipped in
+    result.dynamic_skipped.
+    """
+    from .dynamics import DynSettings, dynamic_source, simulate_load_loss, unavailable_reason
+
+    dyn_settings = dyn_settings or DynSettings()
+    dyn_settings.check()
+    if dynamic_source(model) is None:
+        result.dynamic_skipped = unavailable_reason(model)
+        return
+    d = result.dips
+    if fault_bus is None:
+        if result.common.worst_fault_bus is None:
+            result.dynamic_skipped = ("No bus fault trips any site, so there is no common-mode load loss to "
+                                      "simulate. Use --dyn-fault-bus to simulate a chosen fault.")
+            return
+        fault_bus = result.common.worst_fault_bus
+    else:
+        key = _bus_key(fault_bus)
+        if key not in d.fault_buses:
+            raise InputError(f"--dyn-fault-bus {fault_bus} is not one of the screened fault buses.")
+        fault_bus = key
+    j = d.fault_buses.index(fault_bus)
+    trip_ids = [d.site_ids[i] for i in np.flatnonzero(d.trips[:, j])]
+    if dyn_settings.mode == "trip" and not trip_ids:
+        result.dynamic_skipped = f"No site trips for a fault at bus {fault_bus}; nothing to disconnect in 'trip' mode."
+        return
+    pf_v = result.pf_voltages if model.import_report is not None else None
+    result.dynamic = simulate_load_loss(model, sites, trip_ids, fault_bus, result.settings.clearing_time_s,
+                                       dyn_settings, pf_voltages=pf_v)
+    result.dynamic.notes.append(
+        "Screen 4: frequency is the center-of-inertia frequency of the synchronous machines. Hand estimates assume "
+        "constant-power loads and no damping; with constant-impedance loads the simulated rise is smaller, because "
+        "the remaining loads draw more power as the voltage recovers. In 'fault' mode the RoCoF includes the "
+        "fault itself, and the fault is cleared without disconnecting any equipment.")
+    if pf_v and result.dynamic.pf_max_dv_vs_screen1_pu is not None:
+        result.dynamic.notes.append(
+            f"Before the disturbance, ANDES's power flow (with the sites added) differs from Screen 1's by at most "
+            f"{result.dynamic.pf_max_dv_vs_screen1_pu:.4f} pu at any bus.")
+
+
+def _bus_key(b):
+    try:
+        f = float(b)
+        return int(f) if f.is_integer() else b
+    except (TypeError, ValueError):
+        return b

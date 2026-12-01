@@ -1,0 +1,156 @@
+"""Write screening results to JSON and CSV, and print a console summary."""
+
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import __version__
+from .screens import ScreenResult
+
+
+def write_json(result: ScreenResult, path: str | Path, source: str) -> None:
+    data = {
+        "tool": "LargeLoad-Screen",
+        "version": __version__,
+        "network": source,
+        "run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **result.to_dict(),
+    }
+    Path(path).write_text(json.dumps(data, indent=2, default=_plain), encoding="utf-8")
+
+
+def write_csvs(result: ScreenResult, folder: str | Path) -> list[Path]:
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    files = []
+
+    p = out / "screen1_site_strength.csv"
+    rows = [asdict(r) for r in result.strength]
+    _write(p, rows)
+    files.append(p)
+
+    p = out / "screen2_site_exposure.csv"
+    rows = []
+    for s in result.dips.site_summary():
+        rows.append({**{k: v for k, v in s.items() if k not in ("tripping_fault_buses", "lowest_retained_v_pu")},
+                     "tripping_fault_buses": " ".join(str(b) for b in s["tripping_fault_buses"]),
+                     "lowest_retained_v_pu": " ".join(f"{b}:{v}" for b, v in s["lowest_retained_v_pu"])})
+    _write(p, rows)
+    files.append(p)
+
+    p = out / "screen2_retained_voltage.csv"
+    d = result.dips
+    with p.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["fault_bus", "kv"] + d.site_ids)
+        for j, fb in enumerate(d.fault_buses):
+            w.writerow([fb, d.fault_kv[j]] + [f"{d.retained[i, j]:.4f}" for i in range(len(d.site_ids))])
+    files.append(p)
+
+    p = out / "screen2_fault_summary.csv"
+    _write(p, [{**f, "sites_tripped": " ".join(f["sites_tripped"])} for f in d.fault_summary()])
+    files.append(p)
+
+    if result.common is not None:
+        c = result.common
+        p = out / "screen3_top_faults.csv"
+        _write(p, [{**f, "sites_tripped": " ".join(f["sites_tripped"]),
+                    "over_limit": (c.loss_limit_mw is not None and f["mw_tripped"] > c.loss_limit_mw)}
+                   for f in c.top_faults])
+        files.append(p)
+        p = out / "screen3_co_trip.csv"
+        with p.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["site"] + list(c.co_trip))
+            for a, row in c.co_trip.items():
+                w.writerow([a] + [row[b] for b in c.co_trip])
+        files.append(p)
+
+    dyn = result.dynamic
+    if dyn is not None and dyn.series:
+        p = out / "screen4_timeseries.csv"
+        keys = list(dyn.series)
+        with p.open("w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(keys)
+            for i in range(len(dyn.series["t_s"])):
+                w.writerow([f"{float(dyn.series[k][i]):.6f}" for k in keys])
+        files.append(p)
+    return files
+
+
+def summary_text(result: ScreenResult) -> str:
+    lines = ["", "Screen 1 - site strength",
+             f"{'site':<10}{'bus':>6}{'MW':>8}{'SC MVA':>10}{'X/R':>7}{'SCR':>7}{'dV trip %':>11}{'flag':>7}"]
+    for r in result.strength:
+        dv = max(abs(r.dv_trip_poi_pct), abs(r.dv_trip_max_pct))
+        xr = f"{r.x_over_r:.1f}" if r.x_over_r is not None else "-"
+        lines.append(f"{r.site_id:<10}{str(r.bus):>6}{r.p_mw:>8.0f}{r.scmva:>10.0f}{xr:>7}{r.scr_load:>7.1f}"
+                     f"{dv:>11.2f}{r.flag:>7}")
+    lines += ["", "Screen 2 - fault-dip exposure",
+              f"{'site':<10}{'faults that trip / screened':>30}"]
+    for s in result.dips.site_summary():
+        lines.append(f"{s['site_id']:<10}{s['faults_that_trip']:>18} / {s['faults_screened']:<9}"
+                     f"({s['share_of_faults_pct']}%)")
+    c = result.common
+    if c is not None:
+        lines += ["", "Screen 3 - common-mode trip"]
+        if c.worst_fault_bus is None:
+            lines.append("No bus fault trips any site.")
+        else:
+            lines.append(f"Worst single bus fault: bus {c.worst_fault_bus} trips {c.worst_mw:.0f} MW "
+                         f"({', '.join(c.worst_sites)}) of {c.total_site_mw:.0f} MW screened")
+            lines.append(f"Faults that trip any site: {c.faults_tripping_any}; "
+                         f"that trip two or more sites: {c.faults_tripping_multiple_sites}")
+            if c.loss_limit_mw is not None:
+                lines.append(f"Faults over the {c.loss_limit_mw:g} MW loss limit: {len(c.faults_over_limit)}")
+    lines += ["", "Screen 4 - load-loss dynamics"]
+    d = result.dynamic
+    if d is None:
+        lines.append(f"Not run. {result.dynamic_skipped}".rstrip())
+    else:
+        event = (f"fault at bus {d.fault_bus}, cleared in {d.clearing_time_s:g} s, " if d.mode == "fault" else "")
+        lines.append(f"Event: {event}{d.mw_tripped:.0f} MW tripped ({', '.join(d.sites_tripped) or 'none'}); "
+                     f"loads {d.load_model}")
+        if not d.completed:
+            lines.append(f"WARNING: {d.message}")
+        lines.append(f"Frequency peak {_f(d.f_max_hz, 3)} Hz, settled {_f(d.f_end_hz, 3)} Hz "
+                     f""
+                     f"(hand estimate {_f(d.f0_hz + d.df_end_hand_hz, 3)} Hz, constant-power basis)")
+        lines.append(f"Largest RoCoF {_f(d.rocof_max_hz_s, 3)} Hz/s (hand estimate of initial RoCoF "
+                     f"{_f(d.rocof_hand_hz_s, 3)} Hz/s)")
+        lines.append(f"Highest bus voltage after clearing {_f(d.v_max_post_pu, 3)} pu (bus {d.v_max_post_bus}); "
+                     f"at the end {_f(d.v_end_max_pu, 3)} pu (bus {d.v_end_max_bus})")
+    return "\n".join(lines)
+
+
+def _f(v, nd):
+    try:
+        import math
+        return f"{float(v):.{nd}f}" if v is not None and math.isfinite(float(v)) else "n/a"
+    except (TypeError, ValueError):
+        return "n/a"
+
+
+def _write(path: Path, rows: list[dict]) -> None:
+    if not rows:
+        path.write_text("", encoding="utf-8")
+        return
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def _plain(o):
+    try:
+        import numpy as np
+        if isinstance(o, np.generic):
+            return o.item()
+    except ImportError:  # pragma: no cover
+        pass
+    return str(o)
