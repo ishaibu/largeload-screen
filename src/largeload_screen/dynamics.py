@@ -51,6 +51,7 @@ GOV_K_MODELS = ("IEEEG1",)
 SYNC_MODELS = ("GENROU", "GENCLS")
 EVENT_MODELS = ("Toggle", "Toggler", "Alter", "Fault")
 BUILTIN_DYN = {"ieee39": "ieee39/ieee39_full.xlsx"}
+MAP_BUS_LIMIT = 400
 
 
 @dataclass
@@ -80,7 +81,7 @@ class DynResult:
     message: str
     mode: str
     load_model: str
-    fault_bus: object
+    fault_bus: object                 # the Screen 3 fault that defines the trip set (simulated only in 'fault' mode)
     clearing_time_s: float | None
     sites_tripped: list[str]
     mw_tripped: float                 # at the pre-disturbance operating point
@@ -251,7 +252,7 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
             ss.TDS.run()
         except Exception as err:  # ANDES raises several exception types
             return DynResult(False, f"The simulation stopped with an error: {err}", settings.mode,
-                             settings.load_model, fault_bus if settings.mode == "fault" else None,
+                             settings.load_model, fault_bus,
                              clearing_time_s if settings.mode == "fault" else None, sorted(trip_set),
                              round(mw_tripped, 3), f0, notes=notes)
     # governor set points (tm0) are known only after the dynamic initialization
@@ -282,7 +283,7 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     else:
         message = ""
     res = DynResult(completed, message, settings.mode, settings.load_model,
-                    fault_bus if settings.mode == "fault" else None,
+                    fault_bus,
                     clearing_time_s if settings.mode == "fault" else None, sorted(trip_set),
                     round(mw_tripped, 3), f0, rocof_hand_hz_s=rocof_hand, df_end_hand_hz=df_hand,
                     pf_max_dv_vs_screen1_pu=pf_dv, notes=notes)
@@ -316,6 +317,11 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     site_buses = sorted({_bus_key(s.bus) for s in sites})
     res.series = {"t_s": t, "f_coi_hz": f_coi, "v_max_pu": v.max(axis=1),
                   **{f"v_bus_{b}_pu": v[:, buses.index(b)] for b in site_buses}}
+    # Every bus voltage, for the dashboard's animated map (kept for networks up to
+    # MAP_BUS_LIMIT buses so the dashboard file stays small).
+    if len(buses) <= MAP_BUS_LIMIT:
+        res.series["_bus_ids"] = list(buses)
+        res.series["_v_all"] = v
     return res
 
 

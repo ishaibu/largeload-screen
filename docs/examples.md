@@ -52,6 +52,12 @@ with the three sites disconnected at the fault instant. The center-of-inertia fr
 peaks at 60.200 Hz and settles at 60.145 Hz. The highest bus voltage after clearing is
 1.122 pu (bus 19), and 1.077 pu (bus 35) at the end of the 20 s run.
 
+By default the next two worst faults are simulated too (bus 24 and bus 21, each also
+730 MW): their frequency peaks are lower (60.174 and 60.162 Hz), because the fault's own effect
+on the machines depends on where it is, but the settled frequency is the same (60.145 Hz),
+since the same 730 MW is lost. In the dashboard, choose an event and press Play to watch the
+voltages collapse around the fault, the three sites drop off and the system recover.
+
 The hand estimate of the settled frequency (60.200 Hz) assumes constant-power loads.
 In this run the loads are constant impedance, so as voltages recover the remaining loads
 draw more power and the frequency rises less. Run `--dyn-mode trip --dyn-load power` to

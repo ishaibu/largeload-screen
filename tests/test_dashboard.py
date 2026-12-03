@@ -37,7 +37,7 @@ def test_data_matches_results(ieee39):
     assert d["s2"]["fault_buses"] == res.dips.fault_buses
     assert d["s2"]["trips"] == res.dips.trips.astype(int).tolist()
     assert d["s3"]["worst_mw"] == res.common.worst_mw
-    assert d["s4"] is None and d["series"] is None      # Screen 4 not run in this fixture
+    assert d["s4"] == [] and d["s4_skipped"] == ""      # Screen 4 not run in this fixture
     assert d["settings"]["loss_limit_mw"] == 500
 
 
@@ -59,10 +59,27 @@ def test_script_injection_in_names_is_escaped(ieee39, tmp_path):
     assert _embedded(html)["sites"][0]["name"] == "</script><script>alert(1)</script>"
 
 
-def test_geodata_layout_for_builtin(ieee39):
+def test_shared_layout_for_ieee39(ieee39):
+    from largeload_screen.dashboard import _shared_layout
     m = network_map(ieee39[0])
-    assert m["layout"] == "geodata" and len(m["nodes"]) == 39 and len(m["edges"]) == 46
+    assert m["layout"] == "shared IEEE 39-bus one-line" and len(m["nodes"]) == 39 and len(m["edges"]) == 46
     assert all(40 <= n["x"] <= 960 for n in m["nodes"])
+    # positions follow the shared drawing: bus 30 upper left, bus 36 far right
+    pos = {n["id"]: (n["x"], n["y"]) for n in m["nodes"]}
+    lay = _shared_layout()
+    assert (pos[30][0] < pos[16][0] < pos[36][0]) == (lay[30][0] < lay[16][0] < lay[36][0])
+    assert pos[37][1] < pos[16][1] < pos[32][1]                  # y grows downward, as in the drawing
+    # generator buses (drawn as squares): the ten machines' terminal buses 30 to 39
+    assert sorted(n["id"] for n in m["nodes"] if n["gen"]) == list(range(30, 40))
+
+
+def test_footer_follows_suite_rule(ieee39):
+    from largeload_screen import __version__
+    model, sites, res = ieee39
+    html = render_dashboard(dashboard_data(model, sites, res))
+    line = (f"Screening only \u00b7 LargeLoad-Screen v{__version__} \u00b7 Developed by Shaibu Ibrahim, P.E. "
+            "\u00b7 Cite: see the repository's CITATION.cff \u00b7 GPL-3.0-or-later")
+    assert f'<footer class="foot">{line.replace(chr(39), "&#x27;")}</footer>' in html
 
 
 def test_computed_layout_for_raw_case():
@@ -78,8 +95,16 @@ def test_cli_dashboard(tmp_path):
     out = tmp_path / "d.html"
     assert main(["run", "ieee39", "--sites", str(EXAMPLE), "--dashboard", str(out)]) == 0
     d = _embedded(out.read_text(encoding="utf-8"))
-    assert d["s4"]["completed"] is True and len(d["series"]["t"]) <= 1501
-    assert set(d["series"]["v"]) == {"4", "16", "21", "24"}
+    assert [e["r"]["fault_bus"] for e in d["s4"]] == [16, 24, 21]          # the three worst faults of Screen 3
+    assert all(e["r"]["completed"] for e in d["s4"])
+    ev = d["s4"][0]
+    assert len(ev["series"]["t"]) <= 1600 and set(ev["series"]["v"]) == {"4", "16", "21", "24"}
+    assert len(ev["anim"]["v"]) == 39 and len(ev["anim"]["t"]) <= 600
+    # the frames keep the instants around the fault, so the playback shows it
+    t = ev["anim"]["t"]
+    assert any(1.0 < x < 1.1 for x in t) and any(1.1 <= x < 1.15 for x in t)
+    k = next(i for i, x in enumerate(t) if 1.0 < x < 1.1)
+    assert ev["anim"]["v"]["16"][k] < 0.05                                 # bolted fault at bus 16
     assert main(["run", "ieee39", "--sites", str(EXAMPLE), "--dynamic", "off", "--dashboard", str(tmp_path / "d.txt")]) == 2
 
 
@@ -100,7 +125,41 @@ def test_page_runs_without_script_errors(tmp_path, ieee39):
         pg.goto(page_file.as_uri())
         for view in ("s1", "s2", "s3", "s4", "notes", "overview"):
             pg.select_option("#vsel", view) if pg.is_visible("#vsel") else pg.click(f'#nav button[data-v="{view}"]')
-        pg.click('g.bus[data-b="4"]')
+        pg.click('#map g.bus[data-b="4"] .shape', force=True)   # the pulsing ring never 'settles'
         assert "Fault at bus 4" in pg.inner_text("#det-h")
+        b.close()
+    assert errors == []
+
+
+def test_playback_in_browser(tmp_path):
+    """Plays back Screen 4 in a headless browser when Playwright and Chrome are available."""
+    pw = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("no Chrome or Chromium found")
+    out = tmp_path / "d.html"
+    assert main(["run", "ieee39", "--sites", str(EXAMPLE), "--dyn-events", "2", "--dashboard", str(out)]) == 0
+    errors = []
+    with pw.sync_playwright() as p:
+        b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        pg = b.new_page(viewport={"width": 1300, "height": 900})
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(out.as_uri() + "#s4")
+        assert pg.locator("#evtabs button").count() == 2
+        k = pg.evaluate("(function(){var D=JSON.parse(document.getElementById('data').textContent);"
+                        "var t=D.s4[0].anim.t;for(var i=0;i<t.length;i++)if(t[i]>1.0&&t[i]<1.1)return i;})()")
+        pg.evaluate(f"(function(){{var s=document.getElementById('pslider');s.value={k};"
+                    "s.dispatchEvent(new Event('input'));})()")
+        assert "fault on" in pg.inner_text("#readout")
+        assert pg.locator('#vmap .bus[data-b="16"] .fring').is_visible()
+        assert pg.locator('#vmap .xm[data-site="DC-A"]').is_visible()          # DC-A trips in event 1
+        assert not pg.locator('#vmap .xm[data-site="DC-D"]').is_visible()      # DC-D rides through
+        pg.click('#pp')
+        pg.wait_for_timeout(800)
+        pg.click('#pp')
+        t_after = float(pg.inner_text("#readout").split("t = ")[1].split(" s")[0])
+        assert t_after > 1.06                                                  # playback advanced
+        pg.click('#evtabs button[data-k="1"]')
+        assert "bus 24" in pg.inner_text("#s4sum")
         b.close()
     assert errors == []

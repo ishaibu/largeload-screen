@@ -184,3 +184,14 @@ def test_unknown_dyn_fault_bus(ieee39):
     model, sites, res = ieee39
     with pytest.raises(InputError, match="not one of the screened"):
         run_dynamic(model, sites, res, fault_bus=999)
+
+
+def test_three_worst_events(ieee39):
+    model, sites, res = ieee39
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", t_end_s=6), n_events=3)
+    assert [e.fault_bus for e in res.dynamics] == [f["fault_bus"] for f in res.common.top_faults[:3]]
+    assert res.dynamic is res.dynamics[0]
+    assert all(e.completed for e in res.dynamics)
+    assert set(res.dynamics[0].series["_bus_ids"]) == set(range(1, 40))
+    with pytest.raises(InputError, match="between 1 and 5"):
+        run_dynamic(model, sites, res, n_events=6)

@@ -70,15 +70,16 @@ def write_csvs(result: ScreenResult, folder: str | Path) -> list[Path]:
                 w.writerow([a] + [row[b] for b in c.co_trip])
         files.append(p)
 
-    dyn = result.dynamic
-    if dyn is not None and dyn.series:
-        p = out / "screen4_timeseries.csv"
-        keys = list(dyn.series)
+    for k, dyn in enumerate(result.dynamics, start=1):
+        if not dyn.series:
+            continue
+        p = out / f"screen4_event{k}_timeseries.csv"
+        keys = [key for key in dyn.series if not key.startswith("_")]
         with p.open("w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(keys)
             for i in range(len(dyn.series["t_s"])):
-                w.writerow([f"{float(dyn.series[k][i]):.6f}" for k in keys])
+                w.writerow([f"{float(dyn.series[key][i]):.6f}" for key in keys])
         files.append(p)
     return files
 
@@ -109,21 +110,20 @@ def summary_text(result: ScreenResult) -> str:
             if c.loss_limit_mw is not None:
                 lines.append(f"Faults over the {c.loss_limit_mw:g} MW loss limit: {len(c.faults_over_limit)}")
     lines += ["", "Screen 4 - load-loss dynamics"]
-    d = result.dynamic
-    if d is None:
+    if not result.dynamics:
         lines.append(f"Not run. {result.dynamic_skipped}".rstrip())
-    else:
-        event = (f"fault at bus {d.fault_bus}, cleared in {d.clearing_time_s:g} s, " if d.mode == "fault" else "")
-        lines.append(f"Event: {event}{d.mw_tripped:.0f} MW tripped ({', '.join(d.sites_tripped) or 'none'}); "
+    for k, d in enumerate(result.dynamics, start=1):
+        event = (f"fault at bus {d.fault_bus}, cleared in {d.clearing_time_s:g} s, " if d.mode == "fault"
+                 else f"no fault simulated (sites that trip for bus {d.fault_bus}), ")
+        lines.append(f"Event {k}: {event}{d.mw_tripped:.0f} MW tripped ({', '.join(d.sites_tripped) or 'none'}); "
                      f"loads {d.load_model}")
         if not d.completed:
-            lines.append(f"WARNING: {d.message}")
-        lines.append(f"Frequency peak {_f(d.f_max_hz, 3)} Hz, settled {_f(d.f_end_hz, 3)} Hz "
-                     f""
+            lines.append(f"  WARNING: {d.message}")
+        lines.append(f"  Frequency peak {_f(d.f_max_hz, 3)} Hz, settled {_f(d.f_end_hz, 3)} Hz "
                      f"(hand estimate {_f(d.f0_hz + d.df_end_hand_hz, 3)} Hz, constant-power basis)")
-        lines.append(f"Largest RoCoF {_f(d.rocof_max_hz_s, 3)} Hz/s (hand estimate of initial RoCoF "
+        lines.append(f"  Largest RoCoF {_f(d.rocof_max_hz_s, 3)} Hz/s (hand estimate of initial RoCoF "
                      f"{_f(d.rocof_hand_hz_s, 3)} Hz/s)")
-        lines.append(f"Highest bus voltage after clearing {_f(d.v_max_post_pu, 3)} pu (bus {d.v_max_post_bus}); "
+        lines.append(f"  Highest bus voltage after clearing {_f(d.v_max_post_pu, 3)} pu (bus {d.v_max_post_bus}); "
                      f"at the end {_f(d.v_end_max_pu, 3)} pu (bus {d.v_end_max_bus})")
     return "\n".join(lines)
 

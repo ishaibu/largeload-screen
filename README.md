@@ -43,9 +43,14 @@ largeload-screen run ieee39 --sites my_examples/ieee39_sites_example.csv --out r
 Its results demonstrate the tool, not any real system.
 
 Add `--dashboard dashboard.html` to get an interactive dashboard: one HTML file that works
-offline, with a network map colored by the MW one fault would trip, the selected fault's
-effect on every site, the retained-voltage grid, the common-mode ranking, frequency and
-voltage plots, and Print / PDF. A worked walk-through is in [docs/examples.md](docs/examples.md).
+offline. It has an animated network map colored and sized by the MW one fault would trip
+(a pulsing ring marks faults that trip two or more sites), the selected fault's effect on
+every site, the retained-voltage grid, the common-mode ranking, and, for Screen 4, a
+playback of each simulated event on the map (bus voltages, the fault, the sites dropping
+off) linked to the frequency and voltage plots. Download CSV, Download data (JSON) and
+Print / PDF are built in. A worked walk-through is in [docs/examples.md](docs/examples.md).
+
+![Screen 4 playback: bus voltages during the fault at bus 16, with three sites disconnected](docs/images/playback.png)
 
 ## Your own network
 
@@ -103,8 +108,9 @@ ratio (SCMVA ÷ MW, shown for context only, as there is no industry threshold fo
 loads); the instantaneous voltage step if the site trips, ΔV ≈ (P·R + Q·X) ÷ S_base;
 voltage sensitivity dV/dP and dV/dQ from the power flow; and the steady-state voltage
 change after the site trips, at the site and at the most affected bus. The flag compares
-that change with your limits (defaults 3% "watch" and 5% "flag" are example values,
-not from a standard; set your utility's criteria with `--dv-watch` and `--dv-flag`).
+that change with your limits. The defaults, 3% "watch" and 5% "flag", are common screening
+values, not any ISO (independent system operator), RTO (regional transmission organization)
+or utility criteria; set your own with `--dv-watch` and `--dv-flag`.
 
 **Screen 2.** For a three-phase bolted fault at bus *f*, the retained voltage at site bus
 *k* is |1 − Z<sub>kf</sub> ÷ Z<sub>ff</sub>| (flat start), or uses power-flow pre-fault
@@ -117,7 +123,8 @@ sites that trip. The worst fault has the most MW (ties: more sites, then the dee
 dip). A co-trip table counts the faults that trip each pair of sites. `--loss-limit` flags
 faults above your system's largest loss criterion; no default is shipped.
 
-**Screen 4.** The worst Screen 3 event (or `--dyn-fault-bus`) is simulated with ANDES: a
+**Screen 4.** The three worst Screen 3 events (`--dyn-events`, 1 to 5; or one chosen fault
+with `--dyn-fault-bus`) are simulated with ANDES: a
 bolted fault at t = 1 s cleared after the clearing time, with the tripping sites disconnected
 at the fault instant (`--dyn-mode fault`, default), or the site trips alone (`--dyn-mode trip`).
 Reported: center-of-inertia frequency peak and settled value, largest RoCoF (rate of change of
@@ -155,6 +162,11 @@ short-circuit, retained-voltage and common-mode values; agreement with SCR-Scree
 independent classical short-circuit code on all 39 buses of the IEEE 39-bus case; power
 flows of converted PSS/E cases matching PowSyBl; Screen 4 frequency results within 4–5% of
 hand estimates; and Screen 2 dips within 0.02 pu of the time-domain dip at the fault instant.
+
+## Citation
+
+If you use LargeLoad-Screen, please cite it using [CITATION.cff](CITATION.cff)
+(GitHub's "Cite this repository" button reads it).
 
 ## License
 

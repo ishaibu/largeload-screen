@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use LargeLoad-Screen, please cite it as below."
+title: "LargeLoad-Screen: interconnection screening for large loads such as data centers"
+type: software
+authors:
+  - family-names: Ibrahim
+    given-names: Shaibu
+    orcid: "https://orcid.org/0009-0009-5942-9702"
+version: 0.1.0.dev0
+license: GPL-3.0-or-later
+repository-code: "https://github.com/ishaibu/largeload-screen"
+keywords:
+  - power systems
+  - large loads
+  - data centers
+  - ride-through
+  - short circuit
+  - frequency response
+  - interconnection studies
+abstract: >-
+  LargeLoad-Screen screens the interconnection of large loads such as data
+  centers: grid strength and the voltage change when a site trips, the voltage
+  each site retains during a fault at every bus compared with its ride-through
+  threshold, the megawatts that one fault can trip across several sites, and a
+  time-domain simulation (ANDES) of the worst events. It is a screening aid and
+  does not replace an interconnection study.

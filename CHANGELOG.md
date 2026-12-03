@@ -14,9 +14,14 @@ First working version of Screens 1 and 2.
 - Load-loss dynamics (Screen 4): ANDES time-domain simulation of the worst event (fault plus
   site trips, or trips alone): frequency peak and settled value, RoCoF, overvoltages, rotor-angle
   spread, with hand estimates and initialization checks.
-- Interactive dashboard (`--dashboard`): one offline HTML file with a network map colored by
-  the MW one fault would trip, fault details per site, the retained-voltage grid, common-mode
-  ranking and co-trip table, frequency and voltage plots, phone layout, dark mode and Print / PDF.
+- Screen 4 simulates the three worst events by default (`--dyn-events`, 1 to 5).
+- Interactive dashboard (`--dashboard`): one offline HTML file with an animated network map
+  (the suite's shared IEEE 39-bus one-line drawing; generator buses as squares, sites as
+  diamonds; size, labels and a pulsing ring as well as color), fault details per site, the
+  retained-voltage grid, common-mode ranking and co-trip table, a playback of each simulated
+  event on the map linked to the frequency and voltage plots, phone layout, dark mode,
+  Download CSV, Download data and Print / PDF, and the suite footer.
+- CITATION.cff.
 - JSON and CSV outputs (including the Screen 4 time series); `run`, `check`, `template` and
   `example` commands.
 - Documentation: worked examples, and limits and when to escalate to a detailed study.

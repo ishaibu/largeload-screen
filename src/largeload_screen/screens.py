@@ -40,7 +40,7 @@ from .zbus import S_BASE_MVA, ImpedanceModel, build_model
 @dataclass
 class Settings:
     clearing_time_s: float = 0.10      # assumed normal clearing time of a transmission fault
-    dv_watch_pct: float = 3.0          # EXAMPLE limits, not from a standard: use your utility's criteria
+    dv_watch_pct: float = 3.0          # common screening values, not any ISO, RTO or utility criteria
     dv_flag_pct: float = 5.0
     fault_min_kv: float = 0.0          # fault only buses at or above this nominal voltage
     prefault: str = "flat"             # "flat" (1.0 pu) or "powerflow"
@@ -124,7 +124,8 @@ class ScreenResult:
     settings: Settings
     notes: list[str]
     common: object = None              # CommonModeResult (Screen 3)
-    dynamic: object = None             # dynamics.DynResult (Screen 4), or None
+    dynamic: object = None             # dynamics.DynResult of the worst event (Screen 4), or None
+    dynamics: list = field(default_factory=list)   # all simulated events, worst first
     dynamic_skipped: str = ""          # why Screen 4 did not run
     pf_voltages: dict = field(default_factory=dict, repr=False)
 
@@ -142,7 +143,7 @@ class ScreenResult:
                 },
             },
             "screen3_common_mode": self.common.to_dict() if self.common else None,
-            "screen4_load_loss_dynamics": (self.dynamic.to_dict() if self.dynamic is not None
+            "screen4_load_loss_dynamics": ({"events": [e.to_dict() for e in self.dynamics]} if self.dynamics
                                            else {"skipped": self.dynamic_skipped}),
             "notes": self.notes,
         }
@@ -239,8 +240,9 @@ def run_screens(model, sites: list[Site], settings: Settings | None = None) -> S
                  "fault. Bus faults only; faults along lines are not screened in this release.")
     notes.append("Screen 2 uses the initial (sub-transient) voltage dip. During a longer fault the voltage can sag "
                  "further as machine fluxes decay (up to 0.08 pu in the IEEE 14-bus check), so treat sites within about 0.1 pu of their threshold as possibly exposed.")
-    notes.append(f"Post-trip voltage-change limits {settings.dv_watch_pct:g}% (watch) and {settings.dv_flag_pct:g}% "
-                 "(flag) are user settings, not values from a standard.")
+    notes.append(f"Post-trip voltage-change limits: {settings.dv_watch_pct:g}% (watch) and {settings.dv_flag_pct:g}% "
+                 "(flag). The defaults (3% and 5%) are common screening values, not any ISO, RTO or utility "
+                 "criteria; set your own with --dv-watch and --dv-flag.")
     common = common_mode(dips, settings.loss_limit_mw)
     if settings.loss_limit_mw is not None:
         notes.append(f"Screen 3 loss limit {settings.loss_limit_mw:g} MW is a user setting.")
@@ -348,16 +350,22 @@ class _PowerFlow:
         return {"dv_poi_pct": float(dv[b]), "dv_max_pct": float(dv[k]), "max_bus": int(k)}
 
 
-def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=None, fault_bus=None) -> None:
-    """Screen 4: simulate the worst common-mode event (or the fault at `fault_bus`).
+def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=None, fault_bus=None,
+                n_events: int = 1) -> None:
+    """Screen 4: simulate the worst common-mode events from Screen 3.
 
-    Stores the DynResult in result.dynamic, or the reason it was skipped in
-    result.dynamic_skipped.
+    With `fault_bus`, only that fault is simulated. Otherwise the `n_events`
+    highest-ranked faults of Screen 3 that trip at least one site are simulated,
+    worst first. Results go to result.dynamics (and result.dynamic = the first);
+    if nothing can be simulated, the reason goes to result.dynamic_skipped.
     """
     from .dynamics import DynSettings, dynamic_source, simulate_load_loss, unavailable_reason
 
     dyn_settings = dyn_settings or DynSettings()
     dyn_settings.check()
+    if not 1 <= int(n_events) <= 5:
+        raise InputError("--dyn-events must be between 1 and 5.")
+    result.dynamic, result.dynamics, result.dynamic_skipped = None, [], ""
     if dynamic_source(model) is None:
         result.dynamic_skipped = unavailable_reason(model)
         return
@@ -367,29 +375,32 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
             result.dynamic_skipped = ("No bus fault trips any site, so there is no common-mode load loss to "
                                       "simulate. Use --dyn-fault-bus to simulate a chosen fault.")
             return
-        fault_bus = result.common.worst_fault_bus
+        buses = [f["fault_bus"] for f in result.common.top_faults[:int(n_events)]]
     else:
         key = _bus_key(fault_bus)
         if key not in d.fault_buses:
             raise InputError(f"--dyn-fault-bus {fault_bus} is not one of the screened fault buses.")
-        fault_bus = key
-    j = d.fault_buses.index(fault_bus)
-    trip_ids = [d.site_ids[i] for i in np.flatnonzero(d.trips[:, j])]
-    if dyn_settings.mode == "trip" and not trip_ids:
-        result.dynamic_skipped = f"No site trips for a fault at bus {fault_bus}; nothing to disconnect in 'trip' mode."
-        return
+        buses = [key]
     pf_v = result.pf_voltages if model.import_report is not None else None
-    result.dynamic = simulate_load_loss(model, sites, trip_ids, fault_bus, result.settings.clearing_time_s,
-                                       dyn_settings, pf_voltages=pf_v)
-    result.dynamic.notes.append(
-        "Screen 4: frequency is the center-of-inertia frequency of the synchronous machines. Hand estimates assume "
-        "constant-power loads and no damping; with constant-impedance loads the simulated rise is smaller, because "
-        "the remaining loads draw more power as the voltage recovers. In 'fault' mode the RoCoF includes the "
-        "fault itself, and the fault is cleared without disconnecting any equipment.")
-    if pf_v and result.dynamic.pf_max_dv_vs_screen1_pu is not None:
-        result.dynamic.notes.append(
-            f"Before the disturbance, ANDES's power flow (with the sites added) differs from Screen 1's by at most "
-            f"{result.dynamic.pf_max_dv_vs_screen1_pu:.4f} pu at any bus.")
+    for fb in buses:
+        j = d.fault_buses.index(fb)
+        trip_ids = [d.site_ids[i] for i in np.flatnonzero(d.trips[:, j])]
+        if dyn_settings.mode == "trip" and not trip_ids:
+            result.dynamic_skipped = f"No site trips for a fault at bus {fb}; nothing to disconnect in 'trip' mode."
+            continue
+        ev = simulate_load_loss(model, sites, trip_ids, fb, result.settings.clearing_time_s, dyn_settings,
+                                pf_voltages=pf_v)
+        ev.notes.append(
+            "Screen 4: frequency is the center-of-inertia frequency of the synchronous machines. Hand estimates "
+            "assume constant-power loads and no damping; with constant-impedance loads the simulated rise is "
+            "smaller, because the remaining loads draw more power as the voltage recovers. In 'fault' mode the "
+            "RoCoF includes the fault itself, and the fault is cleared without disconnecting any equipment.")
+        if pf_v and ev.pf_max_dv_vs_screen1_pu is not None:
+            ev.notes.append(
+                f"Before the disturbance, ANDES's power flow (with the sites added) differs from Screen 1's by at "
+                f"most {ev.pf_max_dv_vs_screen1_pu:.4f} pu at any bus.")
+        result.dynamics.append(ev)
+    result.dynamic = result.dynamics[0] if result.dynamics else None
 
 
 def _bus_key(b):

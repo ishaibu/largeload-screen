@@ -44,11 +44,13 @@ def _run(args) -> int:
                       load_model=args.dyn_load)
     if args.dynamic == "auto":
         dyn.check()          # report bad Screen 4 options before the slower screens run
+        if not 1 <= args.dyn_events <= 5:
+            raise InputError("--dyn-events must be between 1 and 5.")
     print(f"LargeLoad-Screen {__version__} - network: {model.source}, {len(sites)} site(s)")
     result = run_screens(model, sites, settings)
     if args.dynamic == "auto":
-        print("Running Screen 4 (time-domain simulation)...")
-        run_dynamic(model, sites, result, dyn, fault_bus=args.dyn_fault_bus)
+        print("Running Screen 4 (time-domain simulations)...")
+        run_dynamic(model, sites, result, dyn, fault_bus=args.dyn_fault_bus, n_events=args.dyn_events)
     else:
         result.dynamic_skipped = "Switched off (--dynamic off)."
     print(summary_text(result))
@@ -66,7 +68,10 @@ def _run(args) -> int:
         files = write_csvs(result, args.csv_dir)
         print(f"CSV files written to {Path(args.csv_dir)} ({len(files)} files)")
     print("\nNotes:")
-    for n in result.notes + (result.dynamic.notes if result.dynamic is not None else []):
+    dyn_notes = []
+    for ev in result.dynamics:
+        dyn_notes += [n for n in ev.notes if n not in dyn_notes]
+    for n in result.notes + dyn_notes:
         print(f"  - {n}")
     return 0
 
@@ -151,9 +156,9 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--clearing-time", type=float, default=0.10, metavar="S",
                    help="assumed fault clearing time, seconds (default 0.10)")
     r.add_argument("--dv-watch", type=float, default=3.0, metavar="PCT",
-                   help="post-trip voltage change for 'watch', percent (default 3; example value, not a standard)")
+                   help="post-trip voltage change for 'watch', percent (default 3, a common screening value; use your own criteria)")
     r.add_argument("--dv-flag", type=float, default=5.0, metavar="PCT",
-                   help="post-trip voltage change for 'flag', percent (default 5; example value, not a standard)")
+                   help="post-trip voltage change for 'flag', percent (default 5, a common screening value; use your own criteria)")
     r.add_argument("--fault-min-kv", type=float, default=0.0, metavar="KV",
                    help="fault only buses at or above this nominal voltage (default: all)")
     r.add_argument("--prefault", choices=("flat", "powerflow"), default="flat",
@@ -164,6 +169,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="Screen 4: run when dynamic data are available (default auto)")
     r.add_argument("--dyn-fault-bus", metavar="BUS",
                    help="Screen 4: simulate this fault bus instead of the worst one from Screen 3")
+    r.add_argument("--dyn-events", type=int, default=3, metavar="N",
+                   help="Screen 4: simulate the N worst faults from Screen 3, 1 to 5 (default 3)")
     r.add_argument("--dyn-mode", choices=("fault", "trip"), default="fault",
                    help="Screen 4: fault plus site trips (default), or the site trips alone")
     r.add_argument("--dyn-load", choices=("impedance", "power"), default="impedance",
