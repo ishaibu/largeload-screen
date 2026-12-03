@@ -14,7 +14,9 @@ risk sits before detailed studies start:
 | 3. Common-mode trip | How many MW can one fault trip across several sites at once? |
 | 4. Load-loss dynamics | What do frequency and voltage do when that happens? (time-domain simulation with ANDES) |
 
-> **Status: development release (0.1.0.dev0).** The dashboard is in progress.
+> **Status: development release (0.1.0.dev0).**
+
+![LargeLoad-Screen dashboard: network map colored by the MW one fault would trip](docs/images/dashboard.png)
 
 LargeLoad-Screen is a screening tool. It shows where to look; it does not replace
 dynamic, EMT (electromagnetic transient) or protection studies, and it does not
@@ -39,6 +41,11 @@ largeload-screen run ieee39 --sites my_examples/ieee39_sites_example.csv --out r
 
 `ieee39` is the built-in IEEE 39-bus test system with **assumed** short-circuit data.
 Its results demonstrate the tool, not any real system.
+
+Add `--dashboard dashboard.html` to get an interactive dashboard: one HTML file that works
+offline, with a network map colored by the MW one fault would trip, the selected fault's
+effect on every site, the retained-voltage grid, the common-mode ranking, frequency and
+voltage plots, and Print / PDF. A worked walk-through is in [docs/examples.md](docs/examples.md).
 
 ## Your own network
 
@@ -138,6 +145,8 @@ completed.
   without a dynamic model are held at fixed output (reported).
 - Converters, HVDC links and static var compensators in `.raw` files are not converted
   yet; `check` lists them and the power-flow comparison shows their effect.
+
+Before relying on a result, read [Limits and when to escalate](docs/limits-and-escalation.md).
 
 ## Verification
 

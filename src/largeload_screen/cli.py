@@ -58,6 +58,10 @@ def _run(args) -> int:
             raise InputError("--out must end in .json")
         write_json(result, out, model.source)
         print(f"\nResults written to {out}")
+    if args.dashboard:
+        from .dashboard import write_dashboard
+        path = write_dashboard(model, sites, result, args.dashboard)
+        print(f"Dashboard written to {path}")
     if args.csv_dir:
         files = write_csvs(result, args.csv_dir)
         print(f"CSV files written to {Path(args.csv_dir)} ({len(files)} files)")
@@ -169,6 +173,7 @@ def _parser() -> argparse.ArgumentParser:
                    help="Screen 4: window for the rate of change of frequency (default 0.5 s)")
     r.add_argument("--out", help="write results to a .json file")
     r.add_argument("--csv-dir", help="also write CSV tables to this folder")
+    r.add_argument("--dashboard", metavar="FILE.html", help="also write an interactive dashboard (one HTML file, works offline)")
     r.set_defaults(func=_run)
 
     c = sub.add_parser("check", help="check that a network imports correctly")
