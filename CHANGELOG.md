@@ -14,7 +14,7 @@ First public release: four screens, PSS/E import and an interactive dashboard.
 - Load-loss dynamics (Screen 4): ANDES time-domain simulation of the worst event (fault plus
   site trips, or trips alone): frequency peak and settled value, RoCoF, overvoltages, rotor-angle
   spread, with hand estimates and initialization checks.
-- Screen 4 simulates the three worst events by default (`--dyn-events`, 1 to 5).
+- Screen 4 simulates up to five events (`--dyn-events`, default 3).
 - Interactive dashboard (`--dashboard`): one offline HTML file with an animated network map
   (the suite's shared IEEE 39-bus one-line drawing; generator buses as squares, sites as
   diamonds; size, labels and a pulsing ring as well as color), fault details per site, the
