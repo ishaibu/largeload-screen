@@ -7,7 +7,7 @@ name = "largeload-screen"
 version = "0.1.0"
 description = "Interconnection screening for large loads such as data centers: site strength, fault-dip exposure, common-mode trips and load-loss dynamics"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Shaibu Ibrahim, P.E." }]

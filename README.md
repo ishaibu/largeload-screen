@@ -32,7 +32,7 @@ standard or utility requirement.
 pip install largeload-screen
 ```
 
-Python 3.10 or newer. PSS/E import uses `pypowsybl` and Screen 4 uses `andes`; both are
+Python 3.11 or newer (ANDES 2.0 needs 3.11). PSS/E import uses `pypowsybl` and Screen 4 uses `andes`; both are
 installed automatically.
 
 ## Quick start
