@@ -1,6 +1,8 @@
 # LargeLoad-Screen
 
 [![Tests](https://github.com/ishaibu/largeload-screen/actions/workflows/tests.yml/badge.svg)](https://github.com/ishaibu/largeload-screen/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/largeload-screen)](https://pypi.org/project/largeload-screen/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24873744.svg)](https://doi.org/10.5281/zenodo.24873744)
 
 Free, open-source interconnection screening for **large loads such as data centers**.
 
@@ -173,8 +175,15 @@ hand estimates; and Screen 2 dips within 0.02 pu of the time-domain dip at the f
 
 ## Citation
 
-If you use LargeLoad-Screen, please cite it using [CITATION.cff](https://github.com/ishaibu/largeload-screen/blob/main/CITATION.cff)
-(GitHub's "Cite this repository" button reads it).
+If you use LargeLoad-Screen, please cite it. The DOI
+[10.5281/zenodo.24873744](https://doi.org/10.5281/zenodo.24873744) covers all versions and
+always resolves to the latest one; version 0.1.0 is
+[10.5281/zenodo.24873745](https://doi.org/10.5281/zenodo.24873745).
+
+> Ibrahim, S. (2026). *LargeLoad-Screen: interconnection screening for large loads such as data
+> centers* (Version 0.1.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24873745
+
+GitHub's "Cite this repository" button reads [CITATION.cff](https://github.com/ishaibu/largeload-screen/blob/main/CITATION.cff).
 
 ## License
 
