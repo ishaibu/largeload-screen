@@ -47,16 +47,22 @@ bus faults.
 500 MW limit; 14 faults trip two or more sites. In the co-trip table, DC-A and DC-C trip
 together for 13 faults, which is every fault that trips DC-A.
 
+The 25 faults that trip any site fall into **4 distinct trip sets**: DC-A + DC-B + DC-C
+(730 MW, 7 faults, worst at bus 16), DC-A + DC-C (480 MW, 6 faults, worst at bus 4),
+DC-B + DC-C (430 MW, 1 fault, at bus 35) and DC-C alone (180 MW, 11 faults, worst at bus 5).
+
 **Screen 4 (load-loss dynamics).** ANDES simulates the bus 16 fault, cleared in 0.10 s,
 with the three sites disconnected at the fault instant. The center-of-inertia frequency
 peaks at 60.200 Hz and settles at 60.145 Hz. The highest bus voltage after clearing is
 1.122 pu (bus 19), and 1.077 pu (bus 35) at the end of the 20 s run.
 
-By default the next two worst faults are simulated too (bus 24 and bus 21, each also
-730 MW): their frequency peaks are lower (60.174 and 60.162 Hz), because the fault's own effect
-on the machines depends on where it is, but the settled frequency is the same (60.145 Hz),
-since the same 730 MW is lost. In the dashboard, choose an event and press Play to watch the
-voltages collapse around the fault, the three sites drop off and the system recover.
+By default Screen 4 also simulates the worst fault of the next two trip sets, so each event
+trips a different group of sites: bus 4 (480 MW, DC-A and DC-C) peaks at 60.146 Hz and settles
+at 60.091 Hz; bus 35 (430 MW, DC-B and DC-C) peaks at 60.098 Hz and settles at 60.083 Hz. The
+smaller the loss, the smaller the rise, close to in proportion. To simulate the highest-ranked
+faults even when they trip the same sites (here bus 16, 24 and 21, all 730 MW), add
+`--dyn-pick fault`. In the dashboard, the worst event plays automatically; choose another
+event to compare, and type a bus or site in the map's search box to find it.
 
 The hand estimate of the settled frequency (60.200 Hz) assumes constant-power loads.
 In this run the loads are constant impedance, so as voltages recover the remaining loads

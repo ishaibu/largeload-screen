@@ -134,3 +134,24 @@ def test_raw_network_end_to_end(tmp_path):
     res = run_screens(load_network(str(raw)), read_sites(p))
     assert all(r.scmva > 0 for r in res.strength)
     assert res.dips.retained.shape == (2, 14)
+
+
+def test_trip_sets_partition_the_faults(result):
+    """Every fault that trips a site belongs to exactly one set; each set's MW is its sites' trip MW."""
+    c, d = result.common, result.dips
+    sets = c.trip_sets
+    assert sum(t["n_faults"] for t in sets) == c.faults_tripping_any
+    all_buses = [b for t in sets for b in t["fault_buses"]]
+    assert len(all_buses) == len(set(all_buses))
+    trip_mw = dict(zip(d.site_ids, d.site_trip_mw))
+    by_fault = {f["fault_bus"]: f for f in d.fault_summary()}
+    for t in sets:
+        assert t["mw_tripped"] == pytest.approx(sum(trip_mw[s] for s in t["sites_tripped"]))
+        assert all(by_fault[b]["sites_tripped"] == t["sites_tripped"] for b in t["fault_buses"])
+        assert t["worst_fault_bus"] == t["fault_buses"][0]
+    assert sets[0]["worst_fault_bus"] == c.worst_fault_bus
+    assert len({tuple(t["sites_tripped"]) for t in sets}) == len(sets)
+    # Example by hand: DC-A 300 MW, DC-B 250 MW, DC-C 200 MW x 0.9 = 180 MW, DC-D never trips.
+    assert [(t["sites_tripped"], t["mw_tripped"]) for t in sets] == [
+        (["DC-A", "DC-B", "DC-C"], 730.0), (["DC-A", "DC-C"], 480.0), (["DC-B", "DC-C"], 430.0), (["DC-C"], 180.0)]
+    assert (result.common.trip_sets is not None)

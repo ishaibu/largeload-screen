@@ -315,7 +315,9 @@ _HTML = """<!DOCTYPE html>
     </section>
     <section class="view" data-v="s3" data-label="Common-mode trip">
       <div class="panel"><h2>Screen 3 - MW tripped by one fault</h2><div id="s3sum"></div>
-        <div class="grid2 s3g"><div class="chartbox" id="s3chart"></div>
+        <div class="grid2 s3g"><div><div class="chartbox" id="s3chart"></div>
+        <h3 class="mt">Distinct trip sets</h3><p class="hint">Faults that trip exactly the same sites; Screen 4
+        simulates the worst fault of each set.</p><div class="tw" id="s3sets"></div></div>
         <div><h3>Sites that trip together</h3><p class="hint">Number of bus faults that trip both sites; the diagonal is
         each site's own count.</p><div class="tw" id="s3co"></div></div></div></div>
     </section>
@@ -402,7 +404,7 @@ padding:9px 18px;border:0;border-left:3px solid transparent;background:none;colo
 .card .v{font-size:21px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 .card .v.vw{color:var(--vw)}.card .v.wk{color:var(--wk)}.card .v.ok{color:var(--ok)}
 .card .s{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-body.v-s4 .kpis{display:none}
+body.v-s3 .kpis,body.v-s4 .kpis{display:none}
 body:not(.v-overview) .card{padding:5px 12px}body:not(.v-overview) .card .v{font-size:16px}body:not(.v-overview) .card .s{display:none}
 .views{padding:14px 22px 10px;flex:1}
 .view{display:none}.view.on{display:block;animation:fadein .25s ease}
@@ -420,6 +422,16 @@ body:not(.v-overview) .card{padding:5px 12px}body:not(.v-overview) .card .v{font
 .mz button{width:34px;height:34px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:600 17px/1 system-ui,sans-serif;cursor:pointer;box-shadow:var(--shadow)}
 .mz button:hover{border-color:var(--accent);color:var(--accent)}
 .mz button.fit{font-size:11px}
+.msearch{position:absolute;left:10px;top:10px;z-index:2;display:flex;align-items:center;gap:6px;margin:0;max-width:calc(100% - 70px)}
+.msearch input{width:190px;max-width:100%;height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit;font-size:13.5px;box-shadow:var(--shadow)}
+.msearch input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.msearch input[aria-invalid=true]{border-color:var(--vw)}
+.msearch .nf{font-size:12px;color:var(--vw);font-weight:600;background:var(--bg);border-radius:4px;padding:0 3px}
+.msearch .nf:empty{display:none}
+.findring{fill:none;stroke:var(--accent);stroke-width:3;stroke-dasharray:5 3;animation:findp 1s ease-in-out infinite alternate}
+@keyframes findp{from{stroke-opacity:1}to{stroke-opacity:.35}}
+.mt{margin-top:12px}
+table.cmp th,table.cmp td{padding:5px 6px}table.cmp td:nth-child(3){white-space:normal}
 .chartbox{width:100%}
 svg{display:block;max-width:100%}
 .netmap .br{stroke:var(--edge);stroke-width:2;stroke-opacity:.8;vector-effect:non-scaling-stroke}.netmap .br.trafo{stroke-dasharray:6 4}.netmap .br.tie{stroke-width:3}
@@ -515,13 +527,13 @@ ul#notes{padding-left:20px;margin:0 0 10px}ul#notes li{margin:4px 0;font-size:14
  table{font-size:12.5px}th,td{padding:5px 6px}
 }
 @media print{
- body{background:#fff}.side,.dbtns,.tools,.player,#s4play,.mz{display:none!important}.app{display:block}*{animation:none!important}
+ body{background:#fff}.side,.dbtns,.tools,.player,#s4play,.mz,.msearch{display:none!important}.app{display:block}*{animation:none!important}
  .dtop{position:static;border:0}.view{display:block!important}.view+.view{margin-top:18px;break-before:page}
  .panel{break-inside:avoid;box-shadow:none}.grid2{grid-template-columns:1fr!important}.views{padding-top:6px}
  .mapbox{height:520px}
  .tw{overflow:visible}table{font-size:10.5px}th,td{white-space:normal;padding:4px 5px}
  .heat td{width:auto;min-width:16px;height:18px;font-size:9px}.heat th.c{font-size:9px}
- .cards{grid-template-columns:repeat(3,1fr)!important}
+ .cards{grid-template-columns:repeat(3,1fr)!important}body .kpis{display:block!important}
  .view::before{content:attr(data-label);display:block;font-size:20px;font-weight:700;margin:6px 0 8px;color:#0a9396}
 }
 """
@@ -609,14 +621,22 @@ var NODE={};M.nodes.forEach(function(n){NODE[n.i]=n;});
 var medLen=(function(){var L=M.edges.map(function(e){var a=NODE[e[0]],b=NODE[e[1]];return Math.hypot(a.x-b.x,a.y-b.y);}).sort(function(a,b){return a-b;});return L.length?L[L.length>>1]:60;})();
 function heat(mw){if(!(mw>0))return 'var(--node)';var f=Math.min(mw/(worstMW||mw),1),a=[253,176,34],b=[217,45,32];
  return 'rgb('+[0,1,2].map(function(i){return Math.round(a[i]+(b[i]-a[i])*f);}).join(',')+')';}
+// Search options: every bus number and every site ("DC-A (bus 16)").
+var OPTSET={},FINDOPTS=(function(){var o=[];SITES.forEach(function(x){var v=x.id+' (bus '+x.bus+')';OPTSET[v]=1;o.push('<option value="'+esc(v)+'">');});
+ M.nodes.forEach(function(n){if(!n.star){OPTSET[String(n.id)]=1;o.push('<option value="'+esc(n.id)+'">');}});return o.join('');})();
+function findBus(v){v=String(v||'').trim();if(!v)return null;var lv=v.toLowerCase(),m=/\(bus\s+([^)]+)\)\s*$/i.exec(v),hit=null;
+ if(m)return m[1];
+ SITES.forEach(function(x){if(hit==null&&String(x.id).toLowerCase()===lv)hit=x.bus;});if(hit!=null)return hit;
+ var bn=lv.replace(/^bus\s*/,'');M.nodes.forEach(function(n){if(hit==null&&!n.star&&String(n.id).toLowerCase()===bn)hit=n.id;});if(hit!=null)return hit;
+ SITES.forEach(function(x){if(hit==null&&(String(x.id).toLowerCase().indexOf(lv)===0||String(x.name||'').toLowerCase().indexOf(lv)>=0))hit=x.bus;});return hit;}
 function NetMap(target,mode){
- var box=q(target),st={k:1,tx:0,ty:0},fit=null,firstDraw=true,dragged=false,onFrame=null,self=this;
- box.innerHTML='<div class="mz"><button type="button" class="zin" aria-label="Zoom in">+</button><button type="button" class="zout" aria-label="Zoom out">&minus;</button><button type="button" class="fit" aria-label="Fit the whole network">Fit</button></div><div class="svgw" style="width:100%;height:100%"></div>';
+ var box=q(target),st={k:1,tx:0,ty:0},found=null,foundT=0,fit=null,firstDraw=true,dragged=false,onFrame=null,self=this;
+ box.innerHTML='<form class="msearch" role="search"><input type="search" list="'+target.slice(1)+'-dl" placeholder="Find bus or site" aria-label="Find a bus number or site name on the map" autocomplete="off"><span class="nf" aria-live="polite"></span></form><datalist id="'+target.slice(1)+'-dl">'+FINDOPTS+'</datalist><div class="mz"><button type="button" class="zin" aria-label="Zoom in">+</button><button type="button" class="zout" aria-label="Zoom out">&minus;</button><button type="button" class="fit" aria-label="Fit the whole network">Fit</button></div><div class="svgw" style="width:100%;height:100%"></div>';
  var host=q('.svgw',box);
  function size(){return {w:box.clientWidth,h:box.clientHeight};}
  // fit the whole network; keep room on the right for labels and the zoom buttons on wider screens
  function base(){var z=size(),pad=Math.min(46,z.w*0.07),res=z.w<600?20:60,bw=Math.max(BX.x1-BX.x0,1),bh=Math.max(BX.y1-BX.y0,1);
-  var b=Math.min((z.w-2*pad-res)/bw,(z.h-2*pad)/bh);return {b:b,ox:(z.w-bw*b)/2-res/2,oy:(z.h-bh*b)/2};}
+  var top=36,b=Math.min((z.w-2*pad-res)/bw,(z.h-2*pad-top)/bh);return {b:b,ox:(z.w-bw*b)/2-res/2,oy:(z.h-bh*b+top)/2};}
  // On narrow screens, size the box to the drawing so the network fills it (wide Screen 4 sets its own height).
  function fitHeight(){if(window.innerWidth>1180&&mode==='volt')return;var w=box.clientWidth;if(!w)return;
   var asp=(BX.y1-BX.y0)/Math.max(BX.x1-BX.x0,1),h=Math.round(Math.max(260,Math.min(w*asp+70,window.innerHeight*0.7,560)));
@@ -643,6 +663,8 @@ function NetMap(target,mode){
    if(mode==='volt'&&(stS||!big))s.push('<text class="vlab'+(stS||isFaultBus(id)?'':' vl2')+'" data-vl="'+esc(id)+'" x="'+(x-r-2)+'" y="'+(y-r-3)+'" text-anchor="end"></text>');
    s.push('</g>');});
   s.push('</svg>');host.innerHTML=s.join('');firstDraw=false;
+  if(found!=null)qa('.bus',host).forEach(function(gg){if(gg.dataset.b===found){gg.classList.add('found');var x=+gg.dataset.x,y=+gg.dataset.y;
+   gg.insertAdjacentHTML('afterbegin','<circle class="findring" cx="'+x+'" cy="'+y+'" r="'+(r+11)+'"/>');}});
   if(mode==='risk'&&selBus!=null)qa('.bus',host).forEach(function(gg){gg.classList.toggle('sel',gg.dataset.b===selBus);});
   if(onFrame)onFrame();};
  this.onFrame=function(f){onFrame=f;};
@@ -666,6 +688,17 @@ function NetMap(target,mode){
  host.addEventListener('pointerup',up);host.addEventListener('pointercancel',up);host.addEventListener('pointerleave',function(e){if(e.pointerType==='mouse')up(e);});
  this.wasDrag=function(){return dragged;};
  this.host=host;
+ // Find: centre the bus on the map, zoom in if needed, and ring it for a few seconds.
+ this.focus=function(id){var n=null;M.nodes.forEach(function(m){if(String(m.id)===String(id))n=m;});if(!n)return false;
+  var z=size(),k2=Math.max(st.k,2.2);st.k=k2;var g=base(),kk=g.b*k2;
+  st.tx=z.w/2-((n.x-BX.x0)*kk+g.ox);st.ty=z.h/2-((n.y-BX.y0)*kk+g.oy);found=String(n.id);self.render();
+  clearTimeout(foundT);foundT=setTimeout(function(){found=null;qa('.findring',host).forEach(function(c){c.remove();});qa('.found',host).forEach(function(c){c.classList.remove('found');});},4000);return true;};
+ var fm=q('.msearch',box),fi=q('input',fm),nf=q('.nf',fm);
+ function doFind(){var b=findBus(fi.value);if(b==null){nf.textContent=fi.value.trim()?'not found':'';fi.setAttribute('aria-invalid',fi.value.trim()?'true':'false');return;}
+  nf.textContent='';fi.setAttribute('aria-invalid','false');self.focus(b);if(mode==='risk')select(b);}
+ fm.addEventListener('submit',function(e){e.preventDefault();doFind();fi.blur();});
+ fi.addEventListener('change',doFind);
+ fi.addEventListener('input',function(){nf.textContent='';if(OPTSET[fi.value])doFind();});
  if(window.ResizeObserver){var lastW=0,lastH=0;new ResizeObserver(function(){var z=size();if(z.w&&(z.w!==lastW||z.h!==lastH)){lastW=z.w;lastH=z.h;self.render();}}).observe(box);}
 }
 var selBus=null;
@@ -742,7 +775,13 @@ function s3(){
   (S3.loss_limit_mw!=null?fmtI(S3.loss_limit_mw)+' MW ('+S3.faults_over_limit.length+' over)':'not set')+'</b></div></div>';
  var ids=Object.keys(S3.co_trip),h=['<table><thead><tr><th></th>'];ids.forEach(function(a){h.push('<th class="n">'+esc(a)+'</th>');});h.push('</tr></thead><tbody>');
  ids.forEach(function(a){h.push('<tr><th class="rowh">'+esc(a)+'</th>');ids.forEach(function(b){var v=S3.co_trip[a][b];h.push('<td class="n"'+(a!==b&&v>0?' style="color:var(--wk);font-weight:700"':'')+'>'+v+'</td>');});h.push('</tr>');});
- h.push('</tbody></table>');q('#s3co').innerHTML=h.join('');}
+ h.push('</tbody></table>');q('#s3co').innerHTML=h.join('');
+ var T=S3.trip_sets||[],lim=S3.loss_limit_mw,sim={};EV.forEach(function(e,i){sim[String(e.r.fault_bus)]=i+1;});
+ h=['<table class="cmp"><thead><tr><th class="n">Set</th><th class="n">MW</th><th>Sites</th><th class="n">Faults</th><th class="n">Worst bus</th></tr></thead><tbody>'];
+ T.forEach(function(t,i){var over=lim!=null&&t.mw_tripped>lim,ev=sim[String(t.worst_fault_bus)];
+  h.push('<tr><td class="n">'+(i+1)+'</td><td class="n"'+(over?' style="color:var(--vw);font-weight:700"':'')+'>'+fmtI(t.mw_tripped)+(over?' (over)':'')+'</td><td>'+esc(t.sites_tripped.join(', '))+
+   '</td><td class="n" title="'+esc('Fault buses: '+t.fault_buses.join(' '))+'">'+t.n_faults+'</td><td class="n">'+esc(t.worst_fault_bus)+(ev?' <span class="sub">event '+ev+'</span>':'')+'</td></tr>');});
+ h.push('</tbody></table>');q('#s3sets').innerHTML=T.length?h.join(''):'<p class="empty">No fault trips a site.</p>';}
 function s3chart(){if(!has3)return;
  var F=S3.top_faults,W=boxW('#s3chart'),narrow=W<520,lab=56,bh=narrow?34:24,H=F.length*bh+52,mx=Math.max(S3.total_site_mw,S3.loss_limit_mw||0)*1.02,end=narrow?20:Math.min(230,W*0.36);
  function X(v){return lab+(W-lab-end)*v/mx;}
@@ -786,7 +825,8 @@ function s4(){
  if(!EV.length){q('#s4sum').innerHTML='<p class="empty">Screen 4 was not run. '+esc(D.s4_skipped||'')+'</p>';['.s4g','#s4cmp','#evtabs'].forEach(function(id){q(id).style.display='none';});return;}
  var tabs=q('#evtabs');EV.forEach(function(e,k){var b=el('button',{type:'button','class':'dbtn',role:'tab','data-k':k,title:'Fault at bus '+e.r.fault_bus+', '+fmtI(e.r.mw_tripped)+' MW tripped'},'Event '+(k+1)+' · bus '+esc(e.r.fault_bus)+' · '+fmtI(e.r.mw_tripped)+' MW');
   b.addEventListener('click',function(){pickEvent(k);});tabs.appendChild(b);});
- q('#evhint').innerHTML=(EV.length>1?'Event 1 is the worst fault. Select event 2'+(EV.length>2?' or '+EV.length:'')+' to compare. ':'')+'The playback starts automatically: pause it with \u275a\u275a, drag the slider, or change the speed.';
+ var distinct=EV.length>1&&EV.every(function(e,i){return EV.every(function(f,j){return i===j||e.r.sites_tripped.join()!==f.r.sites_tripped.join();});});
+ q('#evhint').innerHTML=(EV.length>1?'Event 1 is the worst fault. Select event 2'+(EV.length>2?' or '+EV.length:'')+' to compare'+(distinct?'; each event trips a different group of sites':'')+'. ':'')+'The playback starts automatically: pause it with \u275a\u275a, drag the slider, or change the speed.';
  var h=['<table><thead><tr><th>Event</th><th class="n">Fault bus</th><th class="n">MW tripped</th><th>Sites</th><th class="n">f peak Hz</th><th class="n">f settled Hz</th><th class="n">RoCoF Hz/s</th><th class="n">V max after clearing</th><th class="n">Angle spread</th><th>Status</th></tr></thead><tbody>'];
  EV.forEach(function(e,k){var R=e.r;h.push('<tr data-k="'+k+'" style="cursor:pointer"><td>'+(k+1)+'</td><td class="n">'+esc(R.fault_bus)+'</td><td class="n">'+fmtI(R.mw_tripped)+'</td><td>'+esc(R.sites_tripped.join(', '))+'</td><td class="n">'+fmt(R.f_max_hz,3)+'</td><td class="n">'+fmt(R.f_end_hz,3)+
   '</td><td class="n">'+fmt(R.rocof_max_hz_s,3)+'</td><td class="n">'+fmt(R.v_max_post_pu,3)+' pu (bus '+esc(R.v_max_post_bus)+')</td><td class="n">'+fmt(R.angle_spread_max_deg,1)+'°</td><td>'+(R.completed?'<span class="pill ok">completed</span>':'<span class="pill flag">not completed</span>')+'</td></tr>');});

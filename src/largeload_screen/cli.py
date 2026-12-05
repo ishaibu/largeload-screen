@@ -50,7 +50,8 @@ def _run(args) -> int:
     result = run_screens(model, sites, settings)
     if args.dynamic == "auto":
         print("Running Screen 4 (time-domain simulations)...")
-        run_dynamic(model, sites, result, dyn, fault_bus=args.dyn_fault_bus, n_events=args.dyn_events)
+        run_dynamic(model, sites, result, dyn, fault_bus=args.dyn_fault_bus, n_events=args.dyn_events,
+                    pick=args.dyn_pick)
     else:
         result.dynamic_skipped = "Switched off (--dynamic off)."
     print(summary_text(result))
@@ -170,7 +171,10 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--dyn-fault-bus", metavar="BUS",
                    help="Screen 4: simulate this fault bus instead of the worst one from Screen 3")
     r.add_argument("--dyn-events", type=int, default=3, metavar="N",
-                   help="Screen 4: simulate the N worst faults from Screen 3, 1 to 5 (default 3)")
+                   help="Screen 4: simulate N events from Screen 3, 1 to 5 (default 3)")
+    r.add_argument("--dyn-pick", choices=("set", "fault"), default="set",
+                   help="Screen 4: the worst fault of each distinct group of sites tripped (default set), "
+                        "or the worst faults even if they trip the same sites (fault)")
     r.add_argument("--dyn-mode", choices=("fault", "trip"), default="fault",
                    help="Screen 4: fault plus site trips (default), or the site trips alone")
     r.add_argument("--dyn-load", choices=("impedance", "power"), default="impedance",

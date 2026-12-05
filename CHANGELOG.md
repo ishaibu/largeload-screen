@@ -26,6 +26,11 @@ First working version of Screens 1 and 2.
   the frequency and voltage plots on the right and the events compared below. Event 1 (the
   worst fault) opens by default and plays automatically; pause, drag the slider or change
   the speed. Motion stays off when the system asks for reduced motion.
+- Distinct trip sets (Screen 3): faults that trip exactly the same sites are grouped, with the MW,
+  number of faults and worst fault of each set (table in the dashboard and `screen3_trip_sets.csv`).
+- Screen 4 simulates the worst fault of each distinct trip set by default, so every event trips a
+  different group of sites (`--dyn-pick fault` keeps the highest-ranked faults instead).
+- Map search: type a bus number or site name to zoom to it and highlight it.
 - CITATION.cff.
 - JSON and CSV outputs (including the Screen 4 time series); `run`, `check`, `template` and
   `example` commands.

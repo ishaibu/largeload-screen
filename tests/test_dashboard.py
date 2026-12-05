@@ -95,7 +95,9 @@ def test_cli_dashboard(tmp_path):
     out = tmp_path / "d.html"
     assert main(["run", "ieee39", "--sites", str(EXAMPLE), "--dashboard", str(out)]) == 0
     d = _embedded(out.read_text(encoding="utf-8"))
-    assert [e["r"]["fault_bus"] for e in d["s4"]] == [16, 24, 21]          # the three worst faults of Screen 3
+    assert [e["r"]["fault_bus"] for e in d["s4"]] == [16, 4, 35]           # worst fault of each distinct trip set
+    assert [len(e["r"]["sites_tripped"]) for e in d["s4"]] == [3, 2, 2]
+    assert len({tuple(e["r"]["sites_tripped"]) for e in d["s4"]}) == 3
     assert all(e["r"]["completed"] for e in d["s4"])
     ev = d["s4"][0]
     assert len(ev["series"]["t"]) <= 1600 and set(ev["series"]["v"]) == {"4", "16", "21", "24"}
@@ -160,7 +162,7 @@ def test_playback_in_browser(tmp_path):
         t_after = float(pg.inner_text("#readout").split("t = ")[1].split(" s")[0])
         assert t_after > 1.06                                                  # playback advanced
         pg.click('#evtabs button[data-k="1"]')
-        assert "bus 24" in pg.inner_text("#s4sum")
+        assert "bus 4 " in pg.inner_text("#s4sum") and "480 MW" in pg.inner_text("#s4sum")
         b.close()
     assert errors == []
 
@@ -194,5 +196,16 @@ def test_responsive_layout(tmp_path, ieee39, width, height):
         pg.click("#map .fit")
         fitted = pg.locator('#map g.bus[data-b="16"]').get_attribute("data-x")
         assert before != after and fitted == before
+        # map search: a site name finds its bus and selects that fault; an unknown name says so
+        pg.fill("#map .msearch input", "DC-B")
+        pg.press("#map .msearch input", "Enter")
+        assert pg.locator("#map .bus.found").get_attribute("data-b") == "21"
+        assert pg.locator("#det-h").text_content() == "Fault at bus 21"
+        pg.fill("#map .msearch input", "no such bus")
+        pg.press("#map .msearch input", "Enter")
+        assert pg.locator("#map .nf").text_content() == "not found"
+        pg.evaluate("location.hash='s3'")
+        pg.reload()
+        assert pg.locator("#s3sets tbody tr").count() == 4
         b.close()
     assert errors == []

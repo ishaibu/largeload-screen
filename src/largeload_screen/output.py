@@ -62,6 +62,13 @@ def write_csvs(result: ScreenResult, folder: str | Path) -> list[Path]:
                     "over_limit": (c.loss_limit_mw is not None and f["mw_tripped"] > c.loss_limit_mw)}
                    for f in c.top_faults])
         files.append(p)
+        p = out / "screen3_trip_sets.csv"
+        _write(p, [{"set": k, "sites_tripped": " ".join(t["sites_tripped"]), "mw_tripped": t["mw_tripped"],
+                    "n_faults": t["n_faults"], "worst_fault_bus": t["worst_fault_bus"],
+                    "fault_buses": " ".join(str(b) for b in t["fault_buses"]),
+                    "over_limit": (c.loss_limit_mw is not None and t["mw_tripped"] > c.loss_limit_mw)}
+                   for k, t in enumerate(c.trip_sets, start=1)])
+        files.append(p)
         p = out / "screen3_co_trip.csv"
         with p.open("w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
@@ -109,6 +116,12 @@ def summary_text(result: ScreenResult) -> str:
                          f"that trip two or more sites: {c.faults_tripping_multiple_sites}")
             if c.loss_limit_mw is not None:
                 lines.append(f"Faults over the {c.loss_limit_mw:g} MW loss limit: {len(c.faults_over_limit)}")
+            lines.append(f"Distinct trip sets: {len(c.trip_sets)}")
+            for k, t in enumerate(c.trip_sets[:5], start=1):
+                lines.append(f"  Set {k}: {t['mw_tripped']:.0f} MW ({', '.join(t['sites_tripped'])}), "
+                             f"{t['n_faults']} fault(s), worst at bus {t['worst_fault_bus']}")
+            if len(c.trip_sets) > 5:
+                lines.append(f"  ... {len(c.trip_sets) - 5} more in the CSV and JSON output")
     lines += ["", "Screen 4 - load-loss dynamics"]
     if not result.dynamics:
         lines.append(f"Not run. {result.dynamic_skipped}".rstrip())

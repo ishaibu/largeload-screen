@@ -48,7 +48,8 @@ offline. It has an animated network map colored and sized by the MW one fault wo
 every site, the retained-voltage grid, the common-mode ranking, and, for Screen 4, a
 playback of each simulated event on the map (bus voltages, the fault, the sites dropping
 off) next to the frequency and voltage plots, starting automatically with the worst event.
-The map zooms with +, − and Fit (or the mouse wheel, drag and pinch), and the layout adapts
+The map zooms with +, − and Fit (or the mouse wheel, drag and pinch), a search box finds any
+bus or site, and the layout adapts
 to desktop, tablet and phone screens, in light or dark mode. CSV, Data (JSON) and Print / PDF
 buttons are built in. A worked walk-through is in [docs/examples.md](docs/examples.md).
 
@@ -122,11 +123,13 @@ is longer than `ride_through_t_s`. Bus faults only in this release.
 
 **Screen 3.** For each fault, the MW tripped is the sum of `trip_fraction × p_mw` over the
 sites that trip. The worst fault has the most MW (ties: more sites, then the deepest average
-dip). A co-trip table counts the faults that trip each pair of sites. `--loss-limit` flags
+dip). A co-trip table counts the faults that trip each pair of sites, and faults that trip
+exactly the same sites are grouped into distinct trip sets. `--loss-limit` flags
 faults above your system's largest loss criterion; no default is shipped.
 
-**Screen 4.** The three worst Screen 3 events (`--dyn-events`, 1 to 5; or one chosen fault
-with `--dyn-fault-bus`) are simulated with ANDES: a
+**Screen 4.** The worst fault of each of the three worst trip sets (`--dyn-events`, 1 to 5),
+so every event trips a different group of sites, is simulated with ANDES (`--dyn-pick fault`
+takes the highest-ranked faults instead, and `--dyn-fault-bus` simulates one chosen fault): a
 bolted fault at t = 1 s cleared after the clearing time, with the tripping sites disconnected
 at the fault instant (`--dyn-mode fault`, default), or the site trips alone (`--dyn-mode trip`).
 Reported: center-of-inertia frequency peak and settled value, largest RoCoF (rate of change of

@@ -163,6 +163,7 @@ class CommonModeResult:
     co_trip: dict                     # site -> {site: number of faults that trip both}
     loss_limit_mw: float | None
     faults_over_limit: list[dict]
+    trip_sets: list[dict] = field(default_factory=list)   # distinct groups of sites tripped, worst first
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -188,6 +189,18 @@ def common_mode(dips: DipResult, loss_limit_mw: float | None = None, top: int = 
     both = trips @ trips.T
     co = {a: {b: int(both[i, j]) for j, b in enumerate(dips.site_ids)} for i, a in enumerate(dips.site_ids)}
     over = [f for f in ranked if loss_limit_mw is not None and f["mw_tripped"] > loss_limit_mw]
+    # Distinct trip sets: faults that trip exactly the same sites form one set. Sets keep
+    # the order of their worst (first-ranked) fault, so set 1 always holds the worst fault.
+    sets: dict[tuple, dict] = {}
+    for f in ranked:
+        if f["mw_tripped"] <= 0:
+            continue
+        key = tuple(f["sites_tripped"])
+        if key not in sets:
+            sets[key] = {"sites_tripped": list(key), "mw_tripped": f["mw_tripped"],
+                         "worst_fault_bus": f["fault_bus"], "fault_buses": []}
+        sets[key]["fault_buses"].append(f["fault_bus"])
+    trip_sets = [dict(v, n_faults=len(v["fault_buses"])) for v in sets.values()]
     return CommonModeResult(
         worst_fault_bus=worst["fault_bus"] if worst["mw_tripped"] > 0 else None,
         worst_mw=worst["mw_tripped"], worst_sites=worst["sites_tripped"],
@@ -195,7 +208,7 @@ def common_mode(dips: DipResult, loss_limit_mw: float | None = None, top: int = 
         faults_tripping_any=sum(1 for f in faults if f["sites_tripped"]),
         faults_tripping_multiple_sites=sum(1 for f in faults if len(f["sites_tripped"]) > 1),
         top_faults=[f for f in ranked[:top] if f["mw_tripped"] > 0],
-        co_trip=co, loss_limit_mw=loss_limit_mw, faults_over_limit=over)
+        co_trip=co, loss_limit_mw=loss_limit_mw, faults_over_limit=over, trip_sets=trip_sets)
 
 
 def run_screens(model, sites: list[Site], settings: Settings | None = None) -> ScreenResult:
@@ -351,12 +364,14 @@ class _PowerFlow:
 
 
 def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=None, fault_bus=None,
-                n_events: int = 1) -> None:
+                n_events: int = 1, pick: str = "set") -> None:
     """Screen 4: simulate the worst common-mode events from Screen 3.
 
-    With `fault_bus`, only that fault is simulated. Otherwise the `n_events`
-    highest-ranked faults of Screen 3 that trip at least one site are simulated,
-    worst first. Results go to result.dynamics (and result.dynamic = the first);
+    With `fault_bus`, only that fault is simulated. Otherwise, with pick="set"
+    (default), the worst fault of each of the first `n_events` distinct trip sets
+    is simulated, so every event disconnects a different group of sites; with
+    pick="fault", the `n_events` highest-ranked faults are simulated, even if they
+    trip the same sites. Events are ordered worst first. Results go to result.dynamics (and result.dynamic = the first);
     if nothing can be simulated, the reason goes to result.dynamic_skipped.
     """
     from .dynamics import DynSettings, dynamic_source, simulate_load_loss, unavailable_reason
@@ -365,6 +380,8 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
     dyn_settings.check()
     if not 1 <= int(n_events) <= 5:
         raise InputError("--dyn-events must be between 1 and 5.")
+    if pick not in ("set", "fault"):
+        raise InputError("--dyn-pick must be 'set' or 'fault'.")
     result.dynamic, result.dynamics, result.dynamic_skipped = None, [], ""
     if dynamic_source(model) is None:
         result.dynamic_skipped = unavailable_reason(model)
@@ -375,7 +392,17 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
             result.dynamic_skipped = ("No bus fault trips any site, so there is no common-mode load loss to "
                                       "simulate. Use --dyn-fault-bus to simulate a chosen fault.")
             return
-        buses = [f["fault_bus"] for f in result.common.top_faults[:int(n_events)]]
+        if pick == "set":
+            ts = result.common.trip_sets
+            buses = [t["worst_fault_bus"] for t in ts[:int(n_events)]]
+            result.notes.append(
+                f"Screen 4 events: the worst fault of each distinct trip set (a group of sites that one fault "
+                f"trips together); {len(ts)} distinct set(s) found, {len(buses)} simulated"
+                + (f" (fewer than the {int(n_events)} requested)." if len(buses) < int(n_events) else "."))
+        else:
+            result.notes.append("Screen 4 events: the highest-ranked faults of Screen 3, which may trip the "
+                                "same sites.")
+            buses = [f["fault_bus"] for f in result.common.top_faults[:int(n_events)]]
     else:
         key = _bus_key(fault_bus)
         if key not in d.fault_buses:

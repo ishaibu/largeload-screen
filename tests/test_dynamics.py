@@ -189,9 +189,27 @@ def test_unknown_dyn_fault_bus(ieee39):
 def test_three_worst_events(ieee39):
     model, sites, res = ieee39
     run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", t_end_s=6), n_events=3)
-    assert [e.fault_bus for e in res.dynamics] == [f["fault_bus"] for f in res.common.top_faults[:3]]
+    # default: the worst fault of each distinct trip set, so every event trips a different group of sites
+    assert [e.fault_bus for e in res.dynamics] == [t["worst_fault_bus"] for t in res.common.trip_sets[:3]]
+    assert len({tuple(e.sites_tripped) for e in res.dynamics}) == 3
     assert res.dynamic is res.dynamics[0]
     assert all(e.completed for e in res.dynamics)
     assert set(res.dynamics[0].series["_bus_ids"]) == set(range(1, 40))
     with pytest.raises(InputError, match="between 1 and 5"):
         run_dynamic(model, sites, res, n_events=6)
+    with pytest.raises(InputError, match="'set' or 'fault'"):
+        run_dynamic(model, sites, res, pick="worst")
+
+
+def test_pick_by_fault(ieee39):
+    model, sites, res = ieee39
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", t_end_s=5), n_events=2, pick="fault")
+    assert [e.fault_bus for e in res.dynamics] == [f["fault_bus"] for f in res.common.top_faults[:2]]
+
+
+def test_fewer_sets_than_requested(ieee39):
+    model, sites, res = ieee39
+    n = len(res.common.trip_sets)
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", t_end_s=5), n_events=5)
+    assert len(res.dynamics) == min(n, 5)
+    assert any("distinct trip set" in x for x in res.notes)
