@@ -47,8 +47,10 @@ offline. It has an animated network map colored and sized by the MW one fault wo
 (a pulsing ring marks faults that trip two or more sites), the selected fault's effect on
 every site, the retained-voltage grid, the common-mode ranking, and, for Screen 4, a
 playback of each simulated event on the map (bus voltages, the fault, the sites dropping
-off) linked to the frequency and voltage plots. Download CSV, Download data (JSON) and
-Print / PDF are built in. A worked walk-through is in [docs/examples.md](docs/examples.md).
+off) next to the frequency and voltage plots, starting automatically with the worst event.
+The map zooms with +, − and Fit (or the mouse wheel, drag and pinch), and the layout adapts
+to desktop, tablet and phone screens, in light or dark mode. CSV, Data (JSON) and Print / PDF
+buttons are built in. A worked walk-through is in [docs/examples.md](docs/examples.md).
 
 ![Screen 4 playback: bus voltages during the fault at bus 16, with three sites disconnected](docs/images/playback.png)
 

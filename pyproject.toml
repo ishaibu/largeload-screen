@@ -43,7 +43,7 @@ largeload-screen = "largeload_screen.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-largeload_screen = ["data/*.json", "data/*.csv"]
+largeload_screen = ["data/*.json", "data/*.csv", "data/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

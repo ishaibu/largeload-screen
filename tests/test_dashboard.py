@@ -163,3 +163,36 @@ def test_playback_in_browser(tmp_path):
         assert "bus 24" in pg.inner_text("#s4sum")
         b.close()
     assert errors == []
+
+
+@pytest.mark.parametrize("width,height", [(390, 844), (820, 1180), (1280, 760), (1920, 1080)])
+def test_responsive_layout(tmp_path, ieee39, width, height):
+    """No view scrolls sideways on phone, tablet, laptop or desktop; map zoom buttons work."""
+    pw = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("no Chrome or Chromium found")
+    model, sites, res = ieee39
+    page_file = tmp_path / "d.html"
+    page_file.write_text(render_dashboard(dashboard_data(model, sites, res)), encoding="utf-8")
+    errors = []
+    with pw.sync_playwright() as p:
+        b = p.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        pg = b.new_page(viewport={"width": width, "height": height})
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(page_file.as_uri())
+        for view in ("overview", "s1", "s2", "s3", "s4", "notes"):
+            pg.evaluate(f"location.hash='{view}'")
+            pg.reload()
+            over = pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+            assert over <= 1, f"{view} scrolls sideways by {over}px at {width}px"
+        pg.evaluate("location.hash='overview'")
+        pg.reload()
+        before = pg.locator('#map g.bus[data-b="16"]').get_attribute("data-x")
+        pg.click("#map .zin")
+        after = pg.locator('#map g.bus[data-b="16"]').get_attribute("data-x")
+        pg.click("#map .fit")
+        fitted = pg.locator('#map g.bus[data-b="16"]').get_attribute("data-x")
+        assert before != after and fitted == before
+        b.close()
+    assert errors == []

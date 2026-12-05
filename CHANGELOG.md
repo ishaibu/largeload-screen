@@ -21,6 +21,11 @@ First working version of Screens 1 and 2.
   retained-voltage grid, common-mode ranking and co-trip table, a playback of each simulated
   event on the map linked to the frequency and voltage plots, phone layout, dark mode,
   Download CSV, Download data and Print / PDF, and the suite footer.
+- Dashboard layout for desktop, laptop, tablet and phone: map zoom (+, −, Fit, mouse wheel,
+  drag, pinch), Screen 3 chart and co-trip table side by side, Screen 4 map on the left with
+  the frequency and voltage plots on the right and the events compared below. Event 1 (the
+  worst fault) opens by default and plays automatically; pause, drag the slider or change
+  the speed. Motion stays off when the system asks for reduced motion.
 - CITATION.cff.
 - JSON and CSV outputs (including the Screen 4 time series); `run`, `check`, `template` and
   `example` commands.
