@@ -1,5 +1,7 @@
 # LargeLoad-Screen
 
+[![Tests](https://github.com/ishaibu/largeload-screen/actions/workflows/tests.yml/badge.svg)](https://github.com/ishaibu/largeload-screen/actions/workflows/tests.yml)
+
 Free, open-source interconnection screening for **large loads such as data centers**.
 
 Large computational loads can drop off the grid together when a transmission fault
@@ -14,9 +16,10 @@ risk sits before detailed studies start:
 | 3. Common-mode trip | How many MW can one fault trip across several sites at once? |
 | 4. Load-loss dynamics | What do frequency and voltage do when that happens? (time-domain simulation with ANDES) |
 
-> **Status: development release (0.1.0.dev0).**
+> **Version 0.1.0.** [Live demo dashboard](https://ishaibu.github.io/largeload-screen/demo/)
+> (IEEE 39-bus example with four illustrative data centers).
 
-![LargeLoad-Screen dashboard: network map colored by the MW one fault would trip](docs/images/dashboard.png)
+![LargeLoad-Screen dashboard: network map colored by the MW one fault would trip](https://raw.githubusercontent.com/ishaibu/largeload-screen/main/docs/images/dashboard.png)
 
 LargeLoad-Screen is a screening tool. It shows where to look; it does not replace
 dynamic, EMT (electromagnetic transient) or protection studies, and it does not
@@ -51,9 +54,9 @@ off) next to the frequency and voltage plots, starting automatically with the wo
 The map zooms with +, − and Fit (or the mouse wheel, drag and pinch), a search box finds any
 bus or site, and the layout adapts
 to desktop, tablet and phone screens, in light or dark mode. CSV, Data (JSON) and Print / PDF
-buttons are built in. A worked walk-through is in [docs/examples.md](docs/examples.md).
+buttons are built in. A worked walk-through is in [docs/examples.md](https://github.com/ishaibu/largeload-screen/blob/main/docs/examples.md).
 
-![Screen 4 playback: bus voltages during the fault at bus 16, with three sites disconnected](docs/images/playback.png)
+![Screen 4 playback: bus voltages during the fault at bus 16, with three sites disconnected](https://raw.githubusercontent.com/ishaibu/largeload-screen/main/docs/images/playback.png)
 
 ## Your own network
 
@@ -158,11 +161,11 @@ completed.
 - Converters, HVDC links and static var compensators in `.raw` files are not converted
   yet; `check` lists them and the power-flow comparison shows their effect.
 
-Before relying on a result, read [Limits and when to escalate](docs/limits-and-escalation.md).
+Before relying on a result, read [Limits and when to escalate](https://github.com/ishaibu/largeload-screen/blob/main/docs/limits-and-escalation.md).
 
 ## Verification
 
-See [docs/verification.md](docs/verification.md). In short: hand-calculated Z-bus,
+See [docs/verification.md](https://github.com/ishaibu/largeload-screen/blob/main/docs/verification.md). In short: hand-calculated Z-bus,
 short-circuit, retained-voltage and common-mode values; agreement with SCR-Screen's
 independent classical short-circuit code on all 39 buses of the IEEE 39-bus case; power
 flows of converted PSS/E cases matching PowSyBl; Screen 4 frequency results within 4–5% of
@@ -170,7 +173,7 @@ hand estimates; and Screen 2 dips within 0.02 pu of the time-domain dip at the f
 
 ## Citation
 
-If you use LargeLoad-Screen, please cite it using [CITATION.cff](CITATION.cff)
+If you use LargeLoad-Screen, please cite it using [CITATION.cff](https://github.com/ishaibu/largeload-screen/blob/main/CITATION.cff)
 (GitHub's "Cite this repository" button reads it).
 
 ## License

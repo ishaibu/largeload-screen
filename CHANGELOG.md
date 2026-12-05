@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0.dev0 (development, not released)
+## 0.1.0 (2026-12-05)
 
-First working version of Screens 1 and 2.
+First public release: four screens, PSS/E import and an interactive dashboard.
 
 - Site strength: short-circuit MVA, X/R, load short-circuit ratio, instantaneous and
   steady-state voltage change when the site trips, dV/dP and dV/dQ, user-set flag limits.

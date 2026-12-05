@@ -1,6 +1,6 @@
 # Worked examples
 
-Three short walk-throughs. The numbers are what LargeLoad-Screen 0.1.0.dev0 prints;
+Three short walk-throughs. The numbers are what LargeLoad-Screen 0.1.0 prints;
 they come from test systems with assumed data and describe no real system.
 
 ## 1. Four data centers on the IEEE 39-bus system

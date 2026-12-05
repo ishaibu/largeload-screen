@@ -1,6 +1,6 @@
 # Verification record
 
-Development release 0.1.0.dev0. Every check below runs in the test suite
+Release 0.1.0. Every check below runs in the test suite
 (`pytest`), except where marked "recorded".
 
 ## 1. Hand calculations (tests/test_hand_calc.py)
