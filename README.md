@@ -14,12 +14,12 @@ risk sits before detailed studies start:
 | Screen | Question it answers |
 |---|---|
 | 1. Site strength | How strong is the grid at the site, and how much does the voltage move if the site trips? |
-| 2. Fault-dip exposure | Which bus faults pull each site below its ride-through threshold? |
+| 2. Fault-dip exposure | Which faults, at buses and along lines, pull each site below its ride-through curve? |
 | 3. Common-mode trip | How many MW can one fault trip across several sites at once? |
-| 4. Load-loss dynamics | What do frequency and voltage do when that happens? (time-domain simulation with ANDES) |
+| 4. Load-loss dynamics | What do frequency and voltage do when that happens, and when the demand comes back? (time-domain simulation with ANDES) |
 
-> **Version 0.1.0.** [Live demo dashboard](https://ishaibu.github.io/largeload-screen/demo/)
-> (IEEE 39-bus example with four illustrative data centers).
+> **Version 0.2.0.** [Live demo dashboard](https://ishaibu.github.io/largeload-screen/demo/)
+> (IEEE 39-bus example with four illustrative data centers; edit the sites right in the page).
 
 ![LargeLoad-Screen dashboard: network map colored by the MW one fault would trip](https://raw.githubusercontent.com/ishaibu/largeload-screen/main/docs/images/dashboard.png)
 
@@ -41,8 +41,13 @@ installed automatically.
 
 ```
 largeload-screen example my_examples
-largeload-screen run ieee39 --sites my_examples/ieee39_sites_example.csv --out results.json --csv-dir results
+largeload-screen run ieee39 --sites my_examples/ieee39_sites_example.csv --dashboard dashboard.html --open
 ```
+
+`example` copies three illustrative files: the sites, ride-through curves for two of them
+(`--ride-through my_examples/ieee39_curves_example.csv`), and a version of the sites whose
+demand comes back from backup (`ieee39_sites_return_example.csv`). Add `--out results.json`
+and `--csv-dir results` for the JSON and CSV outputs.
 
 `ieee39` is the built-in IEEE 39-bus test system with **assumed** short-circuit data.
 Its results demonstrate the tool, not any real system.
@@ -56,7 +61,14 @@ off) next to the frequency and voltage plots, starting automatically with the wo
 The map zooms with +, − and Fit (or the mouse wheel, drag and pinch), a search box finds any
 bus or site, and the layout adapts
 to desktop, tablet and phone screens, in light or dark mode. CSV, Data (JSON) and Print / PDF
-buttons are built in. A worked walk-through is in [docs/examples.md](https://github.com/ishaibu/largeload-screen/blob/main/docs/examples.md).
+buttons are built in.
+
+**Try your own sites in the dashboard.** In the *Sites* panel of the overview, change a site's
+bus, MW, power factor, ride-through values or curve, add a site (or select a bus on the map and
+choose *Add a site at bus …*), or remove one. Screens 1 to 3, the map and the key numbers are
+recomputed at once in the page, with the same classical model as the Python tool (networks
+up to 300 buses, flat pre-fault voltage). Screen 4 and the power-flow columns of Screen 1 need
+a rerun: the page shows the command and downloads the edited sites file. A worked walk-through is in [docs/examples.md](https://github.com/ishaibu/largeload-screen/blob/main/docs/examples.md).
 
 ![Screen 4 playback: bus voltages during the fault at bus 16, with three sites disconnected](https://raw.githubusercontent.com/ishaibu/largeload-screen/main/docs/images/playback.png)
 
@@ -98,10 +110,20 @@ One row per site. Run `largeload-screen template` for an example.
 | `ride_through_t_s` | no | ...and dips below it lasting no longer than this, seconds (default 0) |
 | `power_factor`, `pf_type` | no | default 1.0; `lagging` (default) or `leading` |
 | `trip_fraction` | no | share of the site's MW lost when it trips (default 1.0) |
+| `return_delay_s` | no | seconds after the trip until the tripped demand comes back from backup (blank: it does not) |
+| `return_fraction` | no | share of the tripped MW that comes back (default 1.0) |
 | `name` | no | description |
 
 The ride-through threshold is the site's own value, from the owner, the equipment
 data or the transmission owner's requirement. The tool ships no "official" threshold.
+
+**Full ride-through curves** (optional): a second CSV with `site_id, v_pu, t_s` rows, given
+with `--ride-through curves.csv` (`largeload-screen template sites.csv --curves curves.csv`
+writes both templates). Each point means "the site rides through a dip down to `v_pu` that
+lasts no longer than `t_s`". Below `ride_through_v_pu`, the time a site rides through at a
+retained voltage *V* is the largest `t_s` among its points with `v_pu` ≤ *V*: a step curve,
+read conservatively, with no interpolation between points. Below its lowest point the time
+is 0. A site with curve points ignores `ride_through_t_s`.
 
 ## Method
 
@@ -122,9 +144,14 @@ or utility criteria; set your own with `--dv-watch` and `--dv-flag`.
 
 **Screen 2.** For a three-phase bolted fault at bus *f*, the retained voltage at site bus
 *k* is |1 − Z<sub>kf</sub> ÷ Z<sub>ff</sub>| (flat start), or uses power-flow pre-fault
-voltages with `--prefault powerflow`. A site trips when the retained voltage is below
-`ride_through_v_pu` **and** the assumed clearing time (`--clearing-time`, default 0.10 s)
-is longer than `ride_through_t_s`. Bus faults only in this release.
+voltages with `--prefault powerflow`. Faults along lines are screened too, at 50% of every
+line by default (`--line-faults 25,50,75` for more points, `none` for bus faults only): a
+point *m* at a fraction *a* of line *i–j* (series impedance *z*) gives
+Z<sub>km</sub> = (1 − *a*) Z<sub>ki</sub> + *a* Z<sub>kj</sub> and
+Z<sub>mm</sub> = (1 − *a*)² Z<sub>ii</sub> + *a*² Z<sub>jj</sub> + 2*a*(1 − *a*) Z<sub>ij</sub> + *a*(1 − *a*) *z*,
+exact for this model. A site trips when the retained voltage is below `ride_through_v_pu`
+**and** the assumed clearing time (`--clearing-time`, default 0.10 s) is longer than the time
+it rides through at that voltage (`ride_through_t_s`, or its curve).
 
 **Screen 3.** For each fault, the MW tripped is the sum of `trip_fraction × p_mw` over the
 sites that trip. The worst fault has the most MW (ties: more sites, then the deepest average
@@ -137,6 +164,10 @@ so every event trips a different group of sites, is simulated with ANDES (`--dyn
 takes the highest-ranked faults instead, and `--dyn-fault-bus` simulates one chosen fault): a
 bolted fault at t = 1 s cleared after the clearing time, with the tripping sites disconnected
 at the fault instant (`--dyn-mode fault`, default), or the site trips alone (`--dyn-mode trip`).
+A fault along a line is simulated at a temporary bus that splits the line. Sites with
+`return_delay_s` reconnect that share of their tripped demand after the delay (a step, the
+fastest case); the frequency dip and the largest voltage drop when the demand comes back
+are reported.
 Reported: center-of-inertia frequency peak and settled value, largest RoCoF (rate of change of
 frequency) over `--rocof-window` (default 0.5 s), highest bus voltage after clearing and at
 the end, and the largest rotor-angle spread. Two hand estimates are printed beside the
@@ -150,14 +181,17 @@ completed.
 
 ## Limitations
 
-- Bus faults only; faults part-way along lines are not screened yet.
+- Faults along lines are screened at the points you choose (50% by default), not
+  continuously; the deepest dip along a line can lie between them.
 - One clearing time for all faults; delayed (backup) clearing is not modeled.
-- A single voltage threshold per site, not a full ride-through curve.
+- Ride-through curves are read as steps between the points you give.
 - Screen 2 uses the initial (sub-transient) dip; during a longer fault the voltage can sag
   further as machine fluxes decay (up to 0.08 pu lower after 20 ms in the IEEE 14-bus check).
 - Post-trip power flows keep transformer taps and switched shunts fixed.
 - Screen 4 clears the fault without disconnecting equipment, models site demand like other
-  loads (constant impedance by default), and does not model the sites' return from backup.
+  loads (constant impedance by default), and brings demand back from backup as one step.
+- The dashboard's site editor recomputes Screens 1 to 3 only (flat pre-fault voltage, networks
+  up to 300 buses); Screen 4 and the power-flow values need a rerun.
 - Screen 4 uses only the machine, exciter and governor models ANDES supports; generators
   without a dynamic model are held at fixed output (reported).
 - Converters, HVDC links and static var compensators in `.raw` files are not converted
@@ -170,18 +204,21 @@ Before relying on a result, read [Limits and when to escalate](https://github.co
 See [docs/verification.md](https://github.com/ishaibu/largeload-screen/blob/main/docs/verification.md). In short: hand-calculated Z-bus,
 short-circuit, retained-voltage and common-mode values; agreement with SCR-Screen's
 independent classical short-circuit code on all 39 buses of the IEEE 39-bus case; power
-flows of converted PSS/E cases matching PowSyBl; Screen 4 frequency results within 4–5% of
-hand estimates; and Screen 2 dips within 0.02 pu of the time-domain dip at the fault instant.
+flows of converted PSS/E cases matching PowSyBl; faults along lines equal to the same network
+with the point added as a real bus (to 1e-9 pu); Screen 4 frequency results within 4–5% of
+hand estimates (also with demand coming back); Screen 2 dips within 0.02 pu of the time-domain
+dip at the fault instant, and always the lower one, for bus and line faults; and the dashboard
+editor's Screens 1 to 3 equal a Python run with the same edited sites.
 
 ## Citation
 
 If you use LargeLoad-Screen, please cite it. The DOI
 [10.5281/zenodo.24873744](https://doi.org/10.5281/zenodo.24873744) covers all versions and
-always resolves to the latest one; version 0.1.0 is
-[10.5281/zenodo.24873745](https://doi.org/10.5281/zenodo.24873745).
+always resolves to the latest one. Each version also has its own DOI, listed on the Zenodo
+record (version 0.1.0 is [10.5281/zenodo.24873745](https://doi.org/10.5281/zenodo.24873745)).
 
 > Ibrahim, S. (2026). *LargeLoad-Screen: interconnection screening for large loads such as data
-> centers* (Version 0.1.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24873745
+> centers* [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24873744
 
 GitHub's "Cite this repository" button reads [CITATION.cff](https://github.com/ishaibu/largeload-screen/blob/main/CITATION.cff).
 

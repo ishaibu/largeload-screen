@@ -1,6 +1,6 @@
 # Verification record
 
-Release 0.1.0. Every check below runs in the test suite
+Release 0.2.0. Every check below runs in the test suite
 (`pytest`), except where marked "recorded".
 
 ## 1. Hand calculations (tests/test_hand_calc.py)
@@ -16,10 +16,28 @@ lines A–B and B–C of j0.1 pu, grid of 1,000 MVA (j0.1 pu) at C.
 | Retained V at B, fault at A | 1 − 0.05/0.075 = 0.333 pu | equal |
 | Voltage step if a 100 MW + 50 Mvar site at B trips | (1.0·0 + 0.5·0.1) = 5.00 % | equal |
 | Trip decisions for thresholds 0.6 and 0.4 pu | see test | equal |
+| Fault at the middle of line A–B: Z_mm | 0.25·0.075 + 0.25·0.1 + 2·0.25·0.05 + 0.25·0.1 = 0.09375 | equal |
+| Retained V at A / B, fault at the middle of A–B | 1 − 0.0625/0.09375 = 0.333 / 1 − 0.075/0.09375 = 0.200 pu | equal |
 
 Also checked: radial network (zero retained voltage beyond the fault), bus-tie
 switch merging, machine-rating base conversion, IBRs excluded as sources, and the
 ride-through time rule.
+
+## 1a. Faults along lines (tests/test_line_faults.py)
+
+The closed form for a fault at a fraction *a* along a line is checked against the same
+IEEE 39-bus network with the point added as a real bus (the line split in two): retained
+voltages at all four example sites agree to 1 × 10⁻⁹ pu at 30%, 50% and 75% of line 16–17,
+and on one of two parallel circuits. Bus-fault results do not change when the line is split.
+A fault at 0.1% of a line from bus 16 is within 0.01 pu of the fault at bus 16.
+
+## 1b. Ride-through curves (tests/test_line_faults.py)
+
+The step rule is checked point by point (a point applies at its own voltage, no
+interpolation between points, 0 s below the lowest point, no trip at or above the
+threshold), and every Screen 2 trip decision on the IEEE 39-bus example with the example
+curves equals the rule applied to the retained voltage. Curve files with unknown sites,
+points at or above the threshold, negative times or duplicate points are rejected.
 
 ## 2. Independent short-circuit code (tests/test_screens.py)
 
@@ -111,8 +129,40 @@ at the first time step after the fault (recorded values for four faults):
 | 14 | A / B / C | 0.551 / 0.000 / 0.565 | 0.561 / 0.000 / 0.579 | 0.514 / 0.000 / 0.527 |
 
 At the fault instant Screen 2 is within 0.02 pu and always the lower value (loads and
-off-nominal taps are left out of the classical model). As machine fluxes decay, the
+off-nominal taps are left out of the classical model). The same holds for faults at the
+middle of lines (simulated at a temporary bus that splits the line): for lines 4–5 and 2–4
+in the test, and recorded for eight lines, the differences are 0.006 to 0.018 pu, all with
+Screen 2 lower. As machine fluxes decay, the
 time-domain dip deepens by up to 0.08 pu within 20 ms; the tool notes this limitation.
+
+## 8. Load return from backup (tests/test_dynamics.py)
+
+IEEE 39-bus, trips alone with constant-power loads, fault at bus 16 (730 MW tripped);
+with the example return file, DC-A (300 MW) and DC-B (250 MW) come back after 5 s and
+half of DC-C's 180 MW after 10 s: 640 MW back, 90 MW stay off.
+
+| Quantity | Hand | Tool |
+|---|---|---|
+| MW back | 300 + 250 + 0.5 × 180 = 640 | 640 |
+| Settled rise (governor droops on the 90 MW that stay off) | 0.2002 × 90/730 = 0.0247 Hz | hand estimate 0.0247 Hz; simulated 0.027 Hz (within 10%) |
+
+The step return pulls the frequency below its settled value and drops the voltage at the
+sites (0.043 pu at bus 21 in the default fault-mode example).
+
+## 9. Dashboard site editor (tests/test_dashboard.py)
+
+The page recomputes Screens 1 to 3 in the browser. With the run's own sites it reproduces
+the run's Screen 2 trip decisions exactly and its retained voltages to 5 × 10⁻⁵ pu (the
+page stores them to four decimals), and Screen 3 exactly. With edited sites (one moved,
+one added with a leading power factor and a curve, one trip fraction changed) it equals a
+Python run with the same sites file: retained voltages to 1 × 10⁻⁵ pu, every trip decision,
+short-circuit MVA, X/R, the instantaneous voltage step, the worst fault, the co-trip table
+and the trip sets.
+
+A linear estimate of the post-trip steady-state voltage change was tried for the editor
+and rejected: on the example it gave 0.4 to 0.8% where the power flow gives 2.8 to 4.3%,
+because generators reach their reactive limits. The editor therefore shows "rerun" for the
+power-flow columns.
 
 ## Issues found and fixed while building Screens 3 and 4
 

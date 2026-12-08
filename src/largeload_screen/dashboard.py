@@ -31,11 +31,12 @@ import numpy as np
 from . import __version__
 
 MAX_POINTS = 1500          # time-series points kept for the plots
+EDITOR_BUS_LIMIT = 300     # the site editor carries the full impedance matrix up to this many nodes
 MAX_FRAMES = 500           # frames kept for the animated playback map
 MAP_W = 1000.0
 LICENSE = "GPL-3.0-or-later"
-#: Citation shown in the footer. Until the first Zenodo DOI exists, point to CITATION.cff.
-CITE = "see the repository's CITATION.cff"
+#: Citation shown in the footer: the Zenodo DOI for all versions (resolves to the latest).
+CITE = "doi:10.5281/zenodo.24873744"
 SHARED_LAYOUT = "layout_ieee39.yaml"
 
 
@@ -59,19 +60,86 @@ def dashboard_data(model, sites, result) -> dict:
         "network": model.source,
         "run_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "settings": asdict(result.settings),
-        "sites": [{"id": s.site_id, "bus": _plain(s.bus), "p_mw": s.p_mw, "q_mvar": round(s.q_mvar, 3),
-                   "v_rt": s.ride_through_v_pu, "t_rt": s.ride_through_t_s, "frac": s.trip_fraction,
-                   "trip_mw": round(s.trip_mw, 3), "name": s.name} for s in sites],
+        "sites": [_site(s) for s in sites],
         "s1": [asdict(r) for r in result.strength],
         "s2": {"fault_buses": [_plain(b) for b in d.fault_buses], "kv": d.fault_kv,
-               "retained": np.round(d.retained, 4).tolist(), "trips": d.trips.astype(int).tolist()},
+               "retained": np.round(d.retained, 4).tolist(), "trips": d.trips.astype(int).tolist(),
+               "info": _fault_info(model, d)},
         "s3": result.common.to_dict() if result.common is not None else None,
         "s4": events,
         "s4_skipped": result.dynamic_skipped,
         "map": network_map(model),
         "notes": notes,
+        "ed": editor_data(model, result),
     }
     return json.loads(json.dumps(data, default=_plain))
+
+
+def _site(s) -> dict:
+    pf = s.p_mw / math.hypot(s.p_mw, s.q_mvar) if s.p_mw else 1.0
+    return {"id": s.site_id, "bus": _plain(s.bus), "p_mw": s.p_mw, "q_mvar": round(s.q_mvar, 3),
+            "pf": round(pf, 6), "lead": s.q_mvar < 0, "v_rt": s.ride_through_v_pu, "t_rt": s.ride_through_t_s,
+            "frac": s.trip_fraction, "trip_mw": round(s.trip_mw, 3), "name": s.name,
+            "curve": [[v, t] for v, t in s.curve], "ret": s.return_delay_s, "rfrac": s.return_fraction}
+
+
+def _fault_info(model, d) -> list:
+    """Fault locations for the page, with pandapower bus indices of line ends for the map."""
+    out = []
+    for f in d.fault_info or [{"id": b, "kind": "bus", "bus": b} for b in d.fault_buses]:
+        g = {"id": _plain(f["id"]), "kind": f["kind"]}
+        if f["kind"] == "line":
+            g.update({"from": _plain(f["from"]), "to": _plain(f["to"]), "pct": f["pct"],
+                      "circuit": f.get("circuit", 1), "fi": int(model.bus_index(f["from"])),
+                      "ti": int(model.bus_index(f["to"]))})
+        out.append(g)
+    return out
+
+
+def editor_data(model, result) -> dict | None:
+    """What the page needs to recompute Screens 1 to 3 for edited sites: the full Z-bus of the
+    classical model (small networks only) and how each Screen 2 fault column is built from it."""
+    from .zbus import build_model
+
+    if result.settings.prefault != "flat":
+        return {"off": "The site editor uses the flat 1.0 pu pre-fault voltage; run without --prefault powerflow "
+                       "to use it."}
+    zm = build_model(model.net)
+    if zm.n > EDITOR_BUS_LIMIT:
+        return {"off": f"The site editor is available for networks up to {EDITOR_BUS_LIMIT} buses (this one has "
+                       f"{zm.n}); edit the sites file and rerun instead."}
+    net = model.net
+    eye = np.eye(zm.n, dtype=complex)
+    z = zm._lu.solve(eye)
+    labels = [None] * zm.n
+    for b, p in sorted(zm.pos.items()):
+        name = net.bus.at[b, "name"]
+        if isinstance(name, str) and name.startswith("star "):
+            continue
+        if labels[p] is None:
+            labels[p] = _plain(model.bus_label(b))
+    pos = {str(lab): p for p, lab in enumerate(labels) if lab is not None}
+    for b, p in zm.pos.items():            # buses merged by a bus-tie switch share a position
+        lab = str(_plain(model.bus_label(b)))
+        name = net.bus.at[b, "name"]
+        if not (isinstance(name, str) and name.startswith("star ")):
+            pos.setdefault(lab, p)
+    lines = {li[0]: li for li in zm.lines}
+    cols = []
+    for f in result.dips.fault_info:
+        if f["kind"] == "bus":
+            cols.append({"k": "b", "p": pos[str(_plain(f["bus"]))]})
+        else:
+            idx, fb, tb, zc, _ = lines[f["line"]]
+            cols.append({"k": "l", "i": zm.pos[fb], "j": zm.pos[tb], "a": f["pct"] / 100.0,
+                         "zr": _g(zc.real), "zi": _g(zc.imag)})
+    return {"n": zm.n, "pos": pos, "zr": [_g(x) for x in z.real.ravel()], "zi": [_g(x) for x in z.imag.ravel()],
+            "cols": cols}
+
+
+def _g(x: float) -> float:
+    """Seven significant digits: enough for the editor, half the file size."""
+    return float(f"{x:.7g}")
 
 
 def network_map(model) -> dict:
@@ -282,6 +350,7 @@ _HTML = """<!DOCTYPE html>
         <button class="dbtn" id="b-print" type="button" title="Print or save as PDF">Print</button>
       </div>
     </div>
+    <div class="edban" id="edban" hidden></div>
     <div class="kpis"><div class="cards" id="kpis"></div></div>
   </div>
   <div class="views">
@@ -294,6 +363,10 @@ _HTML = """<!DOCTYPE html>
           <div class="mapbox" id="map"></div><div class="legend" id="maplegend"></div></div>
         <div class="panel"><h2 id="det-h">Selected fault</h2><div id="det"></div></div>
       </div>
+      <div class="panel" id="edpanel"><div class="edhead"><h2>Sites</h2><div class="edbtns">
+        <button class="dbtn" id="ed-add" type="button">Add site</button><button class="dbtn" id="ed-reset" type="button">Reset to the run</button>
+        <button class="dbtn" id="ed-dl" type="button">Download sites file</button><button class="dbtn" id="ed-dlc" type="button">Download curves file</button></div></div>
+        <p class="hint" id="ed-hint"></p><div id="ed-msg" aria-live="polite"></div><div class="tw" id="ed-tab"></div></div>
     </section>
     <section class="view" data-v="s1" data-label="Site strength">
       <div class="panel"><h2>Screen 1 - site strength</h2><div class="tw" id="s1tab"></div></div>
@@ -303,22 +376,25 @@ _HTML = """<!DOCTYPE html>
         <div class="chartbox" id="s1chart"></div></div>
     </section>
     <section class="view" data-v="s2" data-label="Fault-dip exposure">
-      <div class="panel"><h2>Screen 2 - retained voltage during a fault at each bus</h2>
-        <p class="hint">Rows are sites, columns are fault buses; numbers are retained voltage in percent.
+      <div class="panel"><h2>Screen 2 - retained voltage during each fault</h2>
+        <p class="hint">Rows are sites, columns are faults (at buses, and along lines); numbers are retained voltage in percent.
         <b class="c-vw">Red (T)</b>: the site trips. <b class="c-wk">Amber (N)</b>: within 0.1 pu above its
-        threshold (the dip can deepen during a longer fault); not shown for sites whose ride-through time is
-        longer than the clearing time. Hover or tap a cell for the value.</p>
-        <div class="tools"><label>Order <select id="s2sort"><option value="bus">bus number</option>
+        threshold (a dip 0.1 pu deeper would trip it; the dip can deepen during a longer fault). Hover or tap a cell for the value.</p>
+        <div class="tools"><label>Faults <select id="s2kind"><option value="all">all</option><option value="bus">at buses</option>
+        <option value="line">along lines</option></select></label><label>Order <select id="s2sort"><option value="bus">location</option>
         <option value="mw">MW tripped</option><option value="v">deepest dip</option></select></label></div>
         <div class="tw" id="s2grid"></div></div>
-      <div class="panel"><h2>Exposure by site</h2><div class="tw" id="s2tab"></div></div>
+      <div class="grid2 rtg"><div class="panel"><h2>Exposure by site</h2><div class="tw" id="s2tab"></div></div>
+      <div class="panel"><h2>Ride-through curves</h2><p class="hint">Each site rides through dips above and to the left of
+        its line. Sites without a curve have one step (threshold and duration). Dots: the selected fault's retained voltage at
+        the clearing time.</p><div class="chartbox" id="rtchart"></div></div></div>
     </section>
     <section class="view" data-v="s3" data-label="Common-mode trip">
       <div class="panel"><h2>Screen 3 - MW tripped by one fault</h2><div id="s3sum"></div>
         <div class="grid2 s3g"><div><div class="chartbox" id="s3chart"></div>
         <h3 class="mt">Distinct trip sets</h3><p class="hint">Faults that trip exactly the same sites; Screen 4
         simulates the worst fault of each set.</p><div class="tw" id="s3sets"></div></div>
-        <div><h3>Sites that trip together</h3><p class="hint">Number of bus faults that trip both sites; the diagonal is
+        <div><h3>Sites that trip together</h3><p class="hint">Number of faults that trip both sites; the diagonal is
         each site's own count.</p><div class="tw" id="s3co"></div></div></div></div>
     </section>
     <section class="view" data-v="s4" data-label="Load-loss dynamics">
@@ -413,6 +489,7 @@ body:not(.v-overview) .card{padding:5px 12px}body:not(.v-overview) .card .v{font
 .grid2{display:grid;gap:14px;align-items:start}
 .ov{grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr)}
 .s3g{grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr);margin-top:4px}
+.rtg{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.view>.panel+.grid2.rtg{margin-top:14px}
 .s4g{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
 .nt{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
 .foot{color:var(--muted);font-size:12px;padding:6px 22px 18px;overflow-wrap:anywhere}
@@ -431,6 +508,21 @@ body:not(.v-overview) .card{padding:5px 12px}body:not(.v-overview) .card .v{font
 .findring{fill:none;stroke:var(--accent);stroke-width:3;stroke-dasharray:5 3;animation:findp 1s ease-in-out infinite alternate}
 @keyframes findp{from{stroke-opacity:1}to{stroke-opacity:.35}}
 .mt{margin-top:12px}
+.netmap .lf{cursor:pointer}.netmap .lf .lshape{stroke:var(--bg);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.netmap .lf.sel .lshape{stroke:var(--fg);stroke-width:3}.netmap .lf:focus{outline:none}.netmap .lf:focus-visible .lshape{stroke:var(--accent);stroke-width:3}
+.netmap .lfdot{fill:var(--vw)}
+.view>.grid2+.panel#edpanel{margin-top:14px}
+.edhead{display:flex;justify-content:space-between;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-bottom:6px}.edhead h2{margin:0}
+.edbtns{display:flex;gap:8px;flex-wrap:wrap}
+#ed-tab input,#ed-tab select{font:inherit;font-size:13px;padding:4px 6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;min-width:0}
+#ed-tab input[aria-invalid=true]{border-color:var(--vw);background:var(--vwbg)}
+#ed-tab td{padding:4px 4px}#ed-tab th{white-space:normal;vertical-align:bottom}
+#ed-tab .w1{width:74px}#ed-tab .wt{width:100px}#ed-tab .w2{width:64px}#ed-tab .w3{width:150px}#ed-tab .wid{width:86px}
+#ed-tab .rm{padding:3px 8px}
+#ed-tab .wid input{min-width:84px}#ed-tab .w1 input{min-width:66px}#ed-tab .w2 input{min-width:58px}#ed-tab .wt select{min-width:94px}#ed-tab .w3 input{min-width:140px}
+#ed-msg .warn{margin:4px 0 8px}
+.edban{background:var(--wkbg);color:var(--fg);border-bottom:1px solid var(--line);padding:8px 22px;font-size:13px;display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap}
+.edban[hidden]{display:none}.edban b{color:var(--wk)}.edban code{font-size:12px;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:2px 6px;overflow-wrap:anywhere}
 table.cmp th,table.cmp td{padding:5px 6px}table.cmp td:nth-child(3){white-space:normal}
 .chartbox{width:100%}
 svg{display:block;max-width:100%}
@@ -509,9 +601,10 @@ tbody tr:hover td{background:var(--card)}
 ul#notes{padding-left:20px;margin:0 0 10px}ul#notes li{margin:4px 0;font-size:14px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 @media (max-width:1280px){.cards{grid-template-columns:repeat(3,minmax(0,1fr))}body:not(.v-overview) .cards{grid-template-columns:repeat(6,minmax(0,1fr))}}
-@media (max-width:1180px){.ov,.s3g,.s4g,.nt{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1180px){.ov,.s3g,.s4g,.nt,.rtg{grid-template-columns:minmax(0,1fr)}
  .mapbox{height:clamp(300px,52vh,520px)}}
 @media (max-width:900px){
+ .edban{padding:8px 12px}
  .app{grid-template-columns:1fr}.side{display:none}.phone-nav{display:block}
  .dhead,.kpis,.views,.foot{padding-left:12px;padding-right:12px}.views{padding-top:10px}
  .cards,body:not(.v-overview) .cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
@@ -527,7 +620,7 @@ ul#notes{padding-left:20px;margin:0 0 10px}ul#notes li{margin:4px 0;font-size:14
  table{font-size:12.5px}th,td{padding:5px 6px}
 }
 @media print{
- body{background:#fff}.side,.dbtns,.tools,.player,#s4play,.mz,.msearch{display:none!important}.app{display:block}*{animation:none!important}
+ body{background:#fff}.side,.dbtns,.tools,.player,#s4play,.mz,.msearch,.edbtns,#ed-msg{display:none!important}.app{display:block}*{animation:none!important}
  .dtop{position:static;border:0}.view{display:block!important}.view+.view{margin-top:18px;break-before:page}
  .panel{break-inside:avoid;box-shadow:none}.grid2{grid-template-columns:1fr!important}.views{padding-top:6px}
  .mapbox{height:520px}
@@ -550,40 +643,58 @@ function fmt(v,d){return (v==null||!isFinite(v))?'n/a':Number(v).toFixed(d);}
 function fmtI(v){return (v==null||!isFinite(v))?'n/a':Math.round(v).toLocaleString('en-US');}
 function r1(v){return Math.round(v*10)/10;}
 var REDUCED=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-var S2=D.s2,S3=D.s3,EV=D.s4||[],SITES=D.sites,SET=D.settings;
-var mwByFault={},sitesByFault={};
-S2.fault_buses.forEach(function(b,j){var mw=0,ids=[];SITES.forEach(function(s,i){if(S2.trips[i][j]){mw+=s.trip_mw;ids.push(s.id);}});mwByFault[b]=mw;sitesByFault[b]=ids;});
-var worstMW=S3?S3.worst_mw:0,has3=S3&&S3.worst_fault_bus!=null;
-function timeSaves(s){return SET.clearing_time_s<=s.t_rt;}
-function isNear(s,v,tr){return !tr&&!timeSaves(s)&&v<s.v_rt+0.1;}
+var EV=D.s4||[],SET=D.settings,ED=(D.ed&&!D.ed.off)?D.ed:null;
+// Current results (replaced when sites are edited) and the results of the run (kept for Screen 4)
+var SITES=D.sites,S1=D.s1,S2=D.s2,S3=D.s3,edited=false;
+var RUN={sites:JSON.parse(JSON.stringify(D.sites)),s1:D.s1,s2:D.s2,s3:D.s3};
+var FINFO={};S2.info.forEach(function(f){FINFO[String(f.id)]=f;});
+function isLine(id){var f=FINFO[String(id)];return !!(f&&f.kind==='line');}
+function fname(id){var f=FINFO[String(id)];if(f&&f.kind==='line')return 'line '+f.from+'-'+f.to+(f.circuit>1?' circuit '+f.circuit:'')+' at '+f.pct+'%';return 'bus '+id;}
+function fshort(id){var f=FINFO[String(id)];if(f&&f.kind==='line')return f.from+'-'+f.to+(f.circuit>1?'#'+f.circuit:'')+' @'+f.pct+'%';return 'bus '+id;}
+function fcol(id){var f=FINFO[String(id)];if(f&&f.kind==='line')return f.from+'-'+f.to+(f.circuit>1?'#'+f.circuit:'')+'·'+f.pct+'%';return String(id);}
+var mwByFault,sitesByFault,worstMW,has3,siteAt,siteAtRun;
+function siteIndex(sites,s1){var m={};sites.forEach(function(s,i){(m[String(s.bus)]=m[String(s.bus)]||[]).push({s:s,r:s1[i]});});return m;}
+function derive(){mwByFault={};sitesByFault={};
+ S2.fault_buses.forEach(function(b,j){var mw=0,ids=[];SITES.forEach(function(s,i){if(S2.trips[i][j]){mw+=s.trip_mw;ids.push(s.id);}});mwByFault[b]=mw;sitesByFault[b]=ids;});
+ worstMW=S3?S3.worst_mw:0;has3=!!(S3&&S3.worst_fault_bus!=null);siteAt=siteIndex(SITES,S1);}
+derive();siteAtRun=siteIndex(RUN.sites,RUN.s1);
+// Ride-through rule, as in sites.py: at or above v_rt the site rides through; below it, for the
+// longest time among its curve points at or below the retained voltage (a step curve), or t_rt.
+function allowed(s,v){if(v>=s.v_rt)return Infinity;if(!s.curve||!s.curve.length)return s.t_rt;var m=-1;s.curve.forEach(function(p){if(p[0]<=v+1e-12&&p[1]>m)m=p[1];});return m<0?0:m;}
+function tripsAt(s,v){return v<s.v_rt&&SET.clearing_time_s>allowed(s,v);}
+function timeSaves(s,v){return v<s.v_rt&&!tripsAt(s,v);}
+function isNear(s,v,tr){return !tr&&tripsAt(s,v-0.1);}     // a dip 0.1 pu deeper would trip it
+function thrText(s){return fmt(s.v_rt,2)+' pu'+(s.curve&&s.curve.length?' + curve':(s.t_rt>0?' / '+s.t_rt+' s':''));}
 function hot(b){var n=(sitesByFault[b]||[]).length,mw=mwByFault[b]||0;return n>=2||(SET.loss_limit_mw!=null&&mw>SET.loss_limit_mw);}
-var flagColor={flag:'var(--vw)',watch:'var(--wk)',ok:'var(--ok)'};
-var siteAt={};SITES.forEach(function(s,i){(siteAt[String(s.bus)]=siteAt[String(s.bus)]||[]).push({s:s,r:D.s1[i]});});
+var flagColor={flag:'var(--vw)',watch:'var(--wk)',ok:'var(--ok)',rerun:'var(--muted)'};
 function niceStep(mx){var raw=mx/6,p=Math.pow(10,Math.floor(Math.log10(raw))),n=raw/p;return (n<1.5?1:n<3?2:n<7?5:10)*p;}
 function boxW(target){var e=q(target);return Math.max(280,Math.floor(e.clientWidth||e.getBoundingClientRect().width||0));}
 
 /* ---------------- header, kpis, navigation ---------------- */
 q('#b-net').textContent=D.network+' · v'+D.version;
-var totMW=SITES.reduce(function(a,s){return a+s.p_mw;},0);
-q('#h-sub').textContent=SITES.length+' site(s), '+fmtI(totMW)+' MW · '+D.network+' · '+D.run_utc;
 q('#sfoot').innerHTML='Screening only: results do not replace interconnection studies.';
-var flagged=D.s1.filter(function(r){return r.flag==='flag';}).length,watched=D.s1.filter(function(r){return r.flag==='watch';}).length;
-var E0=EV.length?EV[0].r:null;
-[['Sites screened',SITES.length,fmtI(totMW)+' MW',''],
- ['Screen 1 flags',flagged+' / '+watched,'flag / watch',flagged?'vw':(watched?'wk':'ok')],
- ['Worst single fault',has3?fmtI(worstMW)+' MW':'none',has3?('bus '+S3.worst_fault_bus+': '+S3.worst_sites.join(', ')):'no fault trips a site',has3?(S3.loss_limit_mw!=null&&worstMW>S3.loss_limit_mw?'vw':'wk'):'ok'],
- ['Faults tripping 2+ sites',S3?S3.faults_tripping_multiple_sites:'n/a','of '+S2.fault_buses.length+' bus faults',S3&&S3.faults_tripping_multiple_sites?'wk':'ok'],
- ['Frequency peak',E0?fmt(E0.f_max_hz,3)+' Hz':'not run',E0?('worst event; settled '+fmt(E0.f_end_hz,3)+' Hz'):'Screen 4 skipped',''],
+var flagged,watched,E0=EV.length?EV[0].r:null;
+function kpis(){flagged=S1.filter(function(r){return r.flag==='flag';}).length;watched=S1.filter(function(r){return r.flag==='watch';}).length;
+ var tot=SITES.reduce(function(a,s){return a+s.p_mw;},0),box=q('#kpis');box.innerHTML='';
+ q('#h-sub').textContent=SITES.length+' site(s), '+fmtI(tot)+' MW · '+D.network+' · '+D.run_utc+(edited?' · sites edited':'');
+ [['Sites screened',SITES.length,fmtI(tot)+' MW',''],
+ S1.some(function(r){return r.flag==='rerun';})?['Screen 1 flags','rerun','sites edited: needs the power flow','']:['Screen 1 flags',flagged+' / '+watched,'flag / watch',flagged?'vw':(watched?'wk':'ok')],
+ ['Worst single fault',has3?fmtI(worstMW)+' MW':'none',has3?(fshort(S3.worst_fault_bus)+': '+S3.worst_sites.join(', ')):'no fault trips a site',has3?(S3.loss_limit_mw!=null&&worstMW>S3.loss_limit_mw?'vw':'wk'):'ok'],
+ ['Faults tripping 2+ sites',S3?S3.faults_tripping_multiple_sites:'n/a','of '+S2.fault_buses.length+' faults',S3&&S3.faults_tripping_multiple_sites?'wk':'ok'],
+ ['Frequency peak',E0?fmt(E0.f_max_hz,3)+' Hz':'not run',E0?((edited?'run\'s sites; ':'worst event; ')+'settled '+fmt(E0.f_end_hz,3)+' Hz'):'Screen 4 skipped',''],
  ['Highest voltage',E0?fmt(E0.v_max_post_pu,3)+' pu':'not run',E0&&E0.v_max_post_bus!=null?('after clearing, bus '+E0.v_max_post_bus):'',E0&&E0.v_max_post_pu>1.1?'wk':'']
-].forEach(function(c){q('#kpis').appendChild(el('div',{'class':'card',title:c[0]+': '+c[1]+(c[2]?' ('+c[2]+')':'')},'<div class="k">'+esc(c[0])+'</div><div class="v '+c[3]+'">'+esc(c[1])+'</div><div class="s">'+esc(c[2])+'</div>'));});
+ ].forEach(function(c){box.appendChild(el('div',{'class':'card',title:c[0]+': '+c[1]+(c[2]?' ('+c[2]+')':'')},'<div class="k">'+esc(c[0])+'</div><div class="v '+c[3]+'">'+esc(c[1])+'</div><div class="s">'+esc(c[2])+'</div>'));});}
+kpis();
 
 var views=qa('.view'),nav=q('#nav'),vsel=q('#vsel'),cur='overview',drawn={};
-var nTrip=S2.trips.reduce(function(a,r){return a+r.reduce(function(x,y){return x+y;},0);},0);
 var notDone=EV.some(function(e){return !e.r.completed;});
-var badges={s1:[flagged||watched||'',flagged?'vw':'wk'],s2:[nTrip||'','vw'],s3:[S3&&S3.faults_tripping_multiple_sites||'','wk'],s4:[notDone?'!':(EV.length>1?EV.length:''),notDone?'vw':'']};
-views.forEach(function(v){var k=v.dataset.v,b=badges[k]||['',''];
- var btn=el('button',{type:'button','data-v':k},'<span>'+v.dataset.label+'</span><span class="badge '+b[1]+'">'+b[0]+'</span>');
+views.forEach(function(v){var k=v.dataset.v;
+ var btn=el('button',{type:'button','data-v':k},'<span>'+v.dataset.label+'</span><span class="badge"></span>');
  btn.addEventListener('click',function(){show(k);});nav.appendChild(btn);vsel.appendChild(el('option',{value:k},v.dataset.label));});
+function badges(){var nTrip=S2.trips.reduce(function(a,r){return a+r.reduce(function(x,y){return x+y;},0);},0);
+ var b={s1:[flagged||watched||'',flagged?'vw':'wk'],s2:[nTrip||'','vw'],s3:[S3&&S3.faults_tripping_multiple_sites||'','wk'],s4:[notDone?'!':(EV.length>1?EV.length:''),notDone?'vw':'']};
+ [].forEach.call(nav.children,function(btn){var x=b[btn.dataset.v]||['',''],sp=btn.querySelector('.badge');sp.textContent=x[0];sp.className='badge '+x[1];});}
+badges();
 vsel.addEventListener('change',function(){show(vsel.value);});
 function show(k){var first=!drawn[k];cur=k;views.forEach(function(v){v.classList.toggle('on',v.dataset.v===k);});
  [].forEach.call(nav.children,function(b){if(b.dataset.v===k)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
@@ -593,18 +704,21 @@ function show(k){var first=!drawn[k];cur=k;views.forEach(function(v){v.classList
 function render(k){drawn[k]=true;
  if(k==='overview')MAP.render();
  if(k==='s1')s1chart();
+ if(k==='s2')rtchart();
  if(k==='s3')s3chart();
  if(k==='s4'&&EV.length){s4Sizes();VMAP.render();drawCharts();}}
 var rT=null;window.addEventListener('resize',function(){clearTimeout(rT);rT=setTimeout(function(){render(cur);},120);});
 q('#b-print').addEventListener('click',function(){window.print();});
 function download(name,text,type){var b=new Blob([text],{type:type});var a=el('a',{href:URL.createObjectURL(b),download:name});document.body.appendChild(a);a.click();a.remove();}
-q('#b-json').addEventListener('click',function(){download('largeload-screen-results.json',JSON.stringify(D,null,1),'application/json');});
+q('#b-json').addEventListener('click',function(){var out=JSON.parse(JSON.stringify(D));delete out.ed;
+ if(edited){out.edited_in_dashboard={sites:SITES,s1:S1,s2:S2,s3:S3,note:'Screens 1 to 3 recomputed in the dashboard for edited sites; Screen 4 and the power-flow columns are from the run.'};}
+ download('largeload-screen-results.json',JSON.stringify(out,null,1),'application/json');});
 
 /* ---------------- CSV of the current view's main table ---------------- */
 function csvCell(v){v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}
 function csv(rows){return rows.map(function(r){return r.map(csvCell).join(',');}).join('\r\n')+'\r\n';}
 q('#b-csv').addEventListener('click',function(){var rows,name;
- if(cur==='s1'){var keys=Object.keys(D.s1[0]||{});rows=[keys].concat(D.s1.map(function(r){return keys.map(function(k){return r[k];});}));name='screen1_site_strength.csv';}
+ if(cur==='s1'){var keys=Object.keys(S1[0]||{});rows=[keys].concat(S1.map(function(r){return keys.map(function(k){return r[k];});}));name='screen1_site_strength.csv';}
  else if(cur==='s3'&&S3){rows=[['rank','fault_bus','kv','mw_tripped','sites_tripped']].concat(S3.top_faults.map(function(f,i){return [i+1,f.fault_bus,f.kv,f.mw_tripped,f.sites_tripped.join(' ')];}));name='screen3_top_faults.csv';}
  else if(cur==='s4'&&EV.length&&EV[curEv].series){var T=EV[curEv].series,vk=Object.keys(T.v);rows=[['t_s','f_coi_hz','v_max_pu'].concat(vk.map(function(b){return 'v_bus_'+b+'_pu';}))].concat(T.t.map(function(t,i){return [t,T.f[i],T.vmax[i]].concat(vk.map(function(b){return T.v[b][i];}));}));name='screen4_event'+(curEv+1)+'_timeseries.csv';}
  else if(cur==='notes'){rows=[['setting','value']].concat(Object.keys(SET).map(function(k){return [k,SET[k]];}));name='settings.csv';}
@@ -645,7 +759,14 @@ function NetMap(target,mode){
   var dense=medLen*kk<34,roomy=medLen*kk>95,r=big?4:(dense?6:8),s=['<svg class="netmap'+(firstDraw&&mode==='risk'&&!REDUCED?' anim':'')+(dense?' dense':'')+(roomy?' roomy':'')+'" viewBox="0 0 '+z.w+' '+z.h+'" role="img" aria-label="'+(mode==='risk'?'Network map: MW tripped by a fault at each bus':'Network map: bus voltages during the event')+'">'];
   var ne=M.edges.length,nn=M.nodes.length,sE=Math.min(18,700/Math.max(ne,1)),sB=Math.min(25,900/Math.max(nn,1));
   M.edges.forEach(function(e,i){var a=px(NODE[e[0]]),b=px(NODE[e[1]]);s.push('<line class="br '+e[2]+'" x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[1]+'" style="animation-delay:'+Math.round(i*sE)+'ms"/>');});
-  M.nodes.forEach(function(n,i){var p=px(n),x=p[0],y=p[1],id=String(n.id),mw=mwByFault[n.id]||0,faulted=mwByFault.hasOwnProperty(n.id),stS=siteAt[id];
+  // faults along lines: a small marker on the line (risk map: only those that trip something)
+  S2.info.forEach(function(f){if(f.kind!=='line'||!NODE[f.fi]||!NODE[f.ti])return;var a=px(NODE[f.fi]),b=px(NODE[f.ti]),w=f.pct/100,x=r1(a[0]+(b[0]-a[0])*w),y=r1(a[1]+(b[1]-a[1])*w),id=String(f.id);
+   if(mode==='risk'){var mw=mwByFault[f.id]||0;if(!(mw>0))return;var lr=dense?3.5:4.5,t='Fault on '+fname(id)+': trips '+fmtI(mw)+' MW ('+sitesByFault[f.id].join(', ')+')';
+    s.push('<g class="lf'+(selBus===id?' sel':'')+'" data-f="'+esc(id)+'" tabindex="0" role="button" aria-label="'+esc(t)+'"><title>'+esc(t)+'</title>'+(hot(id)?'<circle class="halo" cx="'+x+'" cy="'+y+'" r="'+(lr+1)+'"/>':'')+
+     '<circle class="lshape" cx="'+x+'" cy="'+y+'" r="'+lr+'" fill="'+heat(mw)+'"/></g>');}
+   else if(isFaultBus(id))s.push('<circle class="fring lfring" data-f="'+esc(id)+'" cx="'+x+'" cy="'+y+'" r="'+(r+6)+'" style="display:none"/><circle class="lfdot" cx="'+x+'" cy="'+y+'" r="3.5"/>');});
+  var SA=mode==='volt'?siteAtRun:siteAt;
+  M.nodes.forEach(function(n,i){var p=px(n),x=p[0],y=p[1],id=String(n.id),mw=mwByFault[n.id]||0,faulted=mwByFault.hasOwnProperty(n.id),stS=SA[id];
    var rr=n.star?3:(mode==='risk'&&mw>0?r+4*Math.min(mw/(worstMW||1),1):r);
    var t=(n.star?'Star point ':'Bus ')+n.id+' ('+n.kv+' kV)'+(n.gen?', generator bus':'')+(mode==='risk'&&faulted?(': a fault here trips '+fmtI(mw)+' MW'+(sitesByFault[n.id].length?' ('+sitesByFault[n.id].join(', ')+')':'')):'');
    s.push('<g class="bus" data-b="'+esc(id)+'" data-x="'+x+'" data-y="'+y+'" data-r="'+r+'" tabindex="'+(mode==='risk'?0:-1)+'"'+(mode==='risk'?' role="button"':'')+' aria-label="'+esc(t)+'" style="animation-delay:'+Math.round(300+i*sB)+'ms"><title>'+esc(t)+'</title>');
@@ -703,44 +824,51 @@ function NetMap(target,mode){
 }
 var selBus=null;
 var MAP=new NetMap('#map','risk');
-MAP.host.addEventListener('click',function(e){if(MAP.wasDrag())return;var g=e.target.closest('.bus');if(g)select(g.dataset.b);});
-MAP.host.addEventListener('keydown',function(e){var g=e.target.closest&&e.target.closest('.bus');if(g&&(e.key==='Enter'||e.key===' ')){e.preventDefault();select(g.dataset.b);}});
+function mapTarget(e){var g=e.target.closest&&e.target.closest('.lf,.bus');return g?(g.classList.contains('lf')?g.dataset.f:g.dataset.b):null;}
+MAP.host.addEventListener('click',function(e){if(MAP.wasDrag())return;var b=mapTarget(e);if(b!=null)select(b);});
+MAP.host.addEventListener('keydown',function(e){var b=mapTarget(e);if(b!=null&&(e.key==='Enter'||e.key===' ')){e.preventDefault();select(b);}});
 q('#maplegend').innerHTML='<span>MW tripped by a fault here: 0 <span class="ramp" style="background:linear-gradient(90deg,'+heat(1e-9)+','+heat(worstMW)+')"></span>'+fmtI(worstMW)+' (bigger = more)</span>'+
  '<span><i class="ring"></i>pulsing ring: trips 2+ sites'+(SET.loss_limit_mw!=null?' or exceeds the loss limit':'')+'</span><span><i style="background:var(--node)"></i>trips nothing</span>'+
- '<span><i class="sq" style="background:var(--node)"></i>generator bus</span><span><i class="dm" style="background:var(--wk)"></i>site (label shows its Screen 1 flag)</span><span>dashed: transformer</span>'+(M.layout==='computed'?'<span>layout computed</span>':'');
+ '<span><i class="sq" style="background:var(--node)"></i>generator bus</span><span><i class="dm" style="background:var(--wk)"></i>site (label shows its Screen 1 flag)</span>'+
+ (S2.info.some(function(f){return f.kind==='line';})?'<span><i style="background:var(--wk);width:8px;height:8px"></i>small dot on a line: a fault along the line that trips a site</span>':'')+'<span>dashed: transformer</span>'+(M.layout==='computed'?'<span>layout computed</span>':'');
 function select(b){
- selBus=String(b);qa('#map .bus').forEach(function(g){g.classList.toggle('sel',g.dataset.b===selBus);});
- var j=S2.fault_buses.map(String).indexOf(selBus),out=[];q('#det-h').textContent='Fault at bus '+selBus;
- if(j<0){q('#det').innerHTML='<p class="empty">This bus was not faulted in Screen 2 (filtered by voltage, or a transformer star point).</p>';return;}
+ selBus=String(b);qa('#map .bus').forEach(function(g){g.classList.toggle('sel',g.dataset.b===selBus);});qa('#map .lf').forEach(function(g){g.classList.toggle('sel',g.dataset.f===selBus);});
+ var j=S2.fault_buses.map(String).indexOf(selBus),out=[];q('#det-h').textContent='Fault at '+fname(selBus);
+ var addBtn=(ED&&!isLine(selBus)&&ED.pos[selBus]!=null)?'<p style="margin:10px 0 0"><button type="button" class="dbtn" id="addhere">Add a site at bus '+esc(selBus)+'</button></p>':'';
+ if(j<0){q('#det').innerHTML='<p class="empty">This bus was not faulted in Screen 2 (filtered by voltage, or a transformer star point).</p>'+addBtn;wireAdd();return;}
  var fb=S2.fault_buses[j];
  out.push('<div class="dgrid"><div><span>MW tripped</span><b>'+fmtI(mwByFault[fb])+'</b></div><div><span>Sites tripped</span><b>'+sitesByFault[fb].length+' of '+SITES.length+'</b></div><div><span>Nominal voltage</span><b>'+S2.kv[j]+' kV</b></div></div>');
  out.push('<div class="tw"><table><thead><tr><th>Site</th><th class="n">Retained V</th><th class="n">Threshold</th><th>Result</th></tr></thead><tbody>');
  SITES.forEach(function(s,i){var v=S2.retained[i][j],tr=S2.trips[i][j],near=isNear(s,v,tr);
-  out.push('<tr><td>'+esc(s.id)+' <span class="sub">bus '+esc(s.bus)+'</span></td><td class="n">'+fmt(v,3)+' pu</td><td class="n">'+fmt(s.v_rt,2)+' pu'+(s.t_rt>0?(' / '+s.t_rt+' s'):'')+'</td><td>'+
-  (tr?'<span class="pill flag">trips</span>':(near?'<span class="pill watch">near</span>':((v<s.v_rt&&timeSaves(s))?'<span class="pill ok">rides through (time)</span>':'<span class="pill ok">rides through</span>')))+'</td></tr>');});
+  out.push('<tr><td>'+esc(s.id)+' <span class="sub">bus '+esc(s.bus)+'</span></td><td class="n">'+fmt(v,3)+' pu</td><td class="n">'+thrText(s)+'</td><td>'+
+  (tr?'<span class="pill flag">trips</span>':(near?'<span class="pill watch">near</span>':(timeSaves(s,v)?'<span class="pill ok">rides through (time)</span>':'<span class="pill ok">rides through</span>')))+'</td></tr>');});
  out.push('</tbody></table></div>');
- var k=EV.map(function(e){return String(e.r.fault_bus);}).indexOf(selBus);
+ var k=edited?-1:EV.map(function(e){return String(e.r.fault_bus);}).indexOf(selBus);
  if(k>=0)out.push('<p class="hint" style="margin-top:10px">Simulated in Screen 4 as event '+(k+1)+'. <a href="#s4" id="goev">Watch the playback</a></p>');
- q('#det').innerHTML=out.join('');var go=q('#goev');if(go)go.addEventListener('click',function(e){e.preventDefault();curEv=k;show('s4');pickEvent(k);});}
+ q('#det').innerHTML=out.join('')+addBtn;var go=q('#goev');if(go)go.addEventListener('click',function(e){e.preventDefault();curEv=k;show('s4');pickEvent(k);});
+ wireAdd();if(drawn.s2)rtchart();}
+function wireAdd(){var a=q('#addhere');if(a)a.addEventListener('click',function(){edAdd(selBus);});}
 
 /* ---------------- Screen 1 ---------------- */
 function s1(){
  var h=['<table><thead><tr><th>Site</th><th class="n">Bus</th><th class="n">MW</th><th class="n">SC MVA</th><th class="n">X/R</th><th class="n">SCR</th>',
   '<th class="n">dV/dP %/100 MW</th><th class="n">dV/dQ %/100 Mvar</th><th class="n">V before pu</th><th class="n">dV inst. %</th><th class="n">dV trip at site %</th>',
   '<th class="n">dV trip max %</th><th class="n">at bus</th><th>Flag</th></tr></thead><tbody>'];
- D.s1.forEach(function(r){h.push('<tr><td>'+esc(r.site_id)+'</td><td class="n">'+esc(r.bus)+'</td><td class="n">'+fmtI(r.p_mw)+'</td><td class="n">'+fmtI(r.scmva)+
-  '</td><td class="n">'+fmt(r.x_over_r,1)+'</td><td class="n">'+fmt(r.scr_load,1)+'</td><td class="n">'+fmt(r.dv_dp_pct_per_100mw,2)+'</td><td class="n">'+fmt(r.dv_dq_pct_per_100mvar,2)+
-  '</td><td class="n">'+fmt(r.v_pre_pu,3)+'</td><td class="n">'+fmt(r.dv_inst_pct,2)+'</td><td class="n">'+fmt(r.dv_trip_poi_pct,2)+'</td><td class="n">'+fmt(r.dv_trip_max_pct,2)+
-  '</td><td class="n">'+esc(r.dv_trip_max_bus)+'</td><td><span class="pill '+r.flag+'">'+r.flag+'</span></td></tr>');});
- h.push('</tbody></table>');q('#s1tab').innerHTML=h.join('');}
+ function pfv(v,d){return v==null?'<span class="sub">rerun</span>':fmt(v,d);}
+ S1.forEach(function(r){h.push('<tr><td>'+esc(r.site_id)+'</td><td class="n">'+esc(r.bus)+'</td><td class="n">'+fmtI(r.p_mw)+'</td><td class="n">'+fmtI(r.scmva)+
+  '</td><td class="n">'+fmt(r.x_over_r,1)+'</td><td class="n">'+fmt(r.scr_load,1)+'</td><td class="n">'+pfv(r.dv_dp_pct_per_100mw,2)+'</td><td class="n">'+pfv(r.dv_dq_pct_per_100mvar,2)+
+  '</td><td class="n">'+pfv(r.v_pre_pu,3)+'</td><td class="n">'+fmt(r.dv_inst_pct,2)+'</td><td class="n">'+pfv(r.dv_trip_poi_pct,2)+'</td><td class="n">'+pfv(r.dv_trip_max_pct,2)+
+  '</td><td class="n">'+(r.dv_trip_max_bus==null?'':esc(r.dv_trip_max_bus))+'</td><td><span class="pill '+(r.flag==='rerun'?'':r.flag)+'">'+r.flag+'</span></td></tr>');});
+ h.push('</tbody></table>');q('#s1tab').innerHTML=h.join('')+(S1.some(function(r){return r.flag==='rerun';})?'<p class="hint" style="margin-top:6px"><b>rerun</b>: the sites were edited in this page. The power-flow columns (dV/dP, dV/dQ, voltage before, steady-state change after a trip, and the flag) need the full power flow; download the sites file and rerun. Short-circuit MVA, X/R, SCR and the instantaneous change are recomputed here.</p>':'');}
 function s1chart(){
- var rows=D.s1,W=Math.min(boxW('#s1chart'),980),lab=Math.min(90,W*0.2),bh=24,H=rows.length*bh+46,end=Math.min(110,W*0.22),
-  mx=Math.max(SET.dv_flag_pct*1.2,Math.max.apply(null,rows.map(function(r){return Math.max(Math.abs(r.dv_trip_poi_pct),Math.abs(r.dv_trip_max_pct),Math.abs(r.dv_inst_pct));})))*1.05;
+ var rows=S1,W=Math.min(boxW('#s1chart'),980),lab=Math.min(90,W*0.2),bh=24,H=rows.length*bh+46,end=Math.min(110,W*0.22),
+  mx=Math.max(SET.dv_flag_pct*1.2,Math.max.apply(null,rows.map(function(r){return Math.max(Math.abs(r.dv_trip_poi_pct||0),Math.abs(r.dv_trip_max_pct||0),Math.abs(r.dv_inst_pct));})))*1.05;
  function X(v){return lab+(W-lab-end)*v/mx;}
  var s=['<svg class="chart" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Voltage change if each site trips">'];
  for(var g=0;g<=mx;g+=niceStep(mx)){s.push('<line class="gl" x1="'+X(g)+'" x2="'+X(g)+'" y1="18" y2="'+(H-24)+'"/><text x="'+X(g)+'" y="'+(H-8)+'" text-anchor="middle">'+g.toFixed(g<1&&g>0?1:0)+'%</text>');}
- rows.forEach(function(r,i){var y=22+i*bh,v=Math.max(Math.abs(r.dv_trip_poi_pct),Math.abs(r.dv_trip_max_pct));
+ rows.forEach(function(r,i){var y=22+i*bh,v=Math.max(Math.abs(r.dv_trip_poi_pct||0),Math.abs(r.dv_trip_max_pct||0));
   s.push('<text class="lab" x="'+(lab-8)+'" y="'+(y+12)+'" text-anchor="end">'+esc(r.site_id)+'</text>');
+  if(r.flag==='rerun'){s.push('<text x="'+(lab+4)+'" y="'+(y+12)+'">rerun for the steady-state value</text><circle cx="'+X(Math.abs(r.dv_inst_pct))+'" cy="'+(y+bh/2-3)+'" r="3.5" fill="var(--fg)"><title>instantaneous estimate '+fmt(r.dv_inst_pct,2)+'%</title></circle>');return;}
   s.push('<rect class="bar" x="'+lab+'" y="'+(y+2)+'" width="'+Math.max(X(v)-lab,1)+'" height="'+(bh-10)+'" rx="3" fill="'+flagColor[r.flag]+'"><title>'+esc(r.site_id)+': '+v.toFixed(2)+'% ('+r.flag+')</title></rect>');
   s.push('<text x="'+(X(v)+5)+'" y="'+(y+12)+'">'+v.toFixed(2)+'% · '+r.flag+'</text>');
   s.push('<circle cx="'+X(Math.abs(r.dv_inst_pct))+'" cy="'+(y+bh/2-3)+'" r="3.5" fill="var(--fg)"><title>instantaneous estimate '+fmt(r.dv_inst_pct,2)+'%</title></circle>');});
@@ -749,46 +877,70 @@ function s1chart(){
 
 /* ---------------- Screen 2 ---------------- */
 function s2(){
- var order=S2.fault_buses.map(function(_,j){return j;}),mode=q('#s2sort').value;
+ var kind=q('#s2kind').value,order=S2.fault_buses.map(function(_,j){return j;}).filter(function(j){var f=S2.info[j];return kind==='all'||f.kind===kind;}),mode=q('#s2sort').value;
  if(mode==='mw')order.sort(function(a,b){return (mwByFault[S2.fault_buses[b]]-mwByFault[S2.fault_buses[a]])||a-b;});
  if(mode==='v'){var mean=function(j){return SITES.reduce(function(a,_,i){return a+S2.retained[i][j];},0);};order.sort(function(a,b){return mean(a)-mean(b)||a-b;});}
  var showNum=order.length<=60,h=['<table class="heat"><thead><tr><th class="r"></th>'];
- order.forEach(function(j){h.push('<th class="c">'+esc(S2.fault_buses[j])+'</th>');});h.push('</tr></thead><tbody>');
+ order.forEach(function(j){h.push('<th class="c">'+esc(fcol(S2.fault_buses[j]))+'</th>');});h.push('</tr></thead><tbody>');
  SITES.forEach(function(s,i){h.push('<tr><th class="r">'+esc(s.id)+'</th>');
   order.forEach(function(j){var v=S2.retained[i][j],tr=S2.trips[i][j],own=String(S2.fault_buses[j])===String(s.bus),cls=own?'own':(tr?'t':(isNear(s,v,tr)?'m':'o'));
-   h.push('<td class="'+cls+'" title="'+esc(s.id+', fault at bus '+S2.fault_buses[j]+': '+v.toFixed(3)+' pu (threshold '+s.v_rt+' pu)'+(tr?' - trips':(cls==='m'?' - near':'')))+'">'+(showNum?Math.round(v*100):(tr?'T':(cls==='m'?'N':'')))+'</td>');});
+   h.push('<td class="'+cls+'" title="'+esc(s.id+', fault at '+fname(S2.fault_buses[j])+': '+v.toFixed(3)+' pu (threshold '+thrText(s)+')'+(tr?' - trips':(cls==='m'?' - near':'')))+'">'+(showNum?Math.round(v*100):(tr?'T':(cls==='m'?'N':'')))+'</td>');});
   h.push('</tr>');});
- h.push('</tbody></table>');q('#s2grid').innerHTML=h.join('')+'<p class="hint" style="margin-top:6px">'+(showNum?'Cell numbers are retained voltage in percent. ':'T = trips, N = near threshold. ')+'Striped: fault at the site\'s own bus (always trips).</p>';}
-function s2tab(){var h=['<table><thead><tr><th>Site</th><th class="n">Threshold</th><th class="n">Faults that trip</th><th class="n">Share</th><th class="n">Within 0.1 pu</th><th>Lowest retained voltages (bus: pu)</th></tr></thead><tbody>'];
+ h.push('</tbody></table>');q('#s2grid').innerHTML=(order.length?h.join(''):'<p class="empty">No faults of this kind.</p>')+'<p class="hint" style="margin-top:6px">'+(showNum?'Cell numbers are retained voltage in percent. ':'T = trips, N = near threshold. ')+'Striped: fault at the site\'s own bus (always trips). Line faults are labeled from-to·% of the line length.</p>';}
+function s2tab(){var h=['<table><thead><tr><th>Site</th><th class="n">Threshold</th><th class="n">Faults that trip</th><th class="n">Share</th><th class="n">Within 0.1 pu</th><th>Lowest retained voltages (fault: pu)</th></tr></thead><tbody>'];
  SITES.forEach(function(s,i){var n=0,near=0,idx=S2.fault_buses.map(function(_,j){return j;});
   idx.forEach(function(j){if(S2.trips[i][j])n++;else if(isNear(s,S2.retained[i][j],0))near++;});
   idx.sort(function(a,b){return S2.retained[i][a]-S2.retained[i][b];});
-  h.push('<tr><td>'+esc(s.id)+'</td><td class="n">'+s.v_rt+' pu'+(s.t_rt>0?' / '+s.t_rt+' s':'')+'</td><td class="n">'+n+' / '+S2.fault_buses.length+'</td><td class="n">'+
-   (100*n/S2.fault_buses.length).toFixed(1)+'%</td><td class="n">'+near+'</td><td>'+idx.slice(0,5).map(function(j){return esc(S2.fault_buses[j])+': '+S2.retained[i][j].toFixed(3);}).join(', ')+'</td></tr>');});
+  h.push('<tr><td>'+esc(s.id)+'</td><td class="n">'+thrText(s)+'</td><td class="n">'+n+' / '+S2.fault_buses.length+'</td><td class="n">'+
+   (100*n/S2.fault_buses.length).toFixed(1)+'%</td><td class="n">'+near+'</td><td>'+idx.slice(0,5).map(function(j){return esc(fcol(S2.fault_buses[j]))+': '+S2.retained[i][j].toFixed(3);}).join(', ')+'</td></tr>');});
  h.push('</tbody></table>');q('#s2tab').innerHTML=h.join('');}
+// Ride-through curves: voltage (y) against dip duration (x), one step curve per site; the dots are the
+// retained voltages for the selected fault at the clearing time.
+function rtchart(){
+ var W=Math.min(boxW('#rtchart'),980),H=Math.min(300,Math.max(220,W*0.42)),L=46,R=14,T=14,B=36,tc=SET.clearing_time_s;
+ var tmax=Math.max(0.3,2.2*tc);SITES.forEach(function(s){if(s.t_rt*1.3>tmax)tmax=s.t_rt*1.3;(s.curve||[]).forEach(function(p){if(p[1]*1.3>tmax)tmax=p[1]*1.3;});});tmax=Math.min(tmax,5);
+ function X(t){return L+(W-L-R)*Math.min(t,tmax)/tmax;}function Y(v){return T+(H-T-B)*(1-v/1.05);}
+ var s=['<svg class="chart" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Ride-through curves of the sites">'];
+ for(var v=0;v<=1.0001;v+=0.2)s.push('<line class="gl" x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(v)+'" y2="'+Y(v)+'"/><text x="'+(L-6)+'" y="'+(Y(v)+4)+'" text-anchor="end">'+v.toFixed(1)+'</text>');
+ var ts=niceStep(tmax);for(var t=0;t<=tmax+1e-9;t+=ts)s.push('<text x="'+X(t)+'" y="'+(H-B+15)+'" text-anchor="middle">'+t.toFixed(ts<0.1?2:(ts<1?1:0))+'</text>');
+ s.push('<line class="ax" x1="'+L+'" x2="'+(W-R)+'" y1="'+(H-B)+'" y2="'+(H-B)+'"/><text x="'+(W-R)+'" y="'+(H-3)+'" text-anchor="end">dip duration (s)</text>');
+ s.push('<text x="12" y="'+(T+(H-T-B)/2)+'" transform="rotate(-90 12 '+(T+(H-T-B)/2)+')" text-anchor="middle">retained voltage (pu)</text>');
+ s.push('<line class="lim" x1="'+X(tc)+'" x2="'+X(tc)+'" y1="'+T+'" y2="'+(H-B)+'" stroke="var(--fg)"/><text x="'+(X(tc)+4)+'" y="'+(T+10)+'">clearing time '+tc+' s</text>');
+ var j=S2.fault_buses.map(String).indexOf(String(selBus));
+ SITES.forEach(function(st,i){var c=PAL[i%PAL.length],pts=(st.curve&&st.curve.length)?st.curve.slice().sort(function(a,b){return a[0]-b[0];}):[[0,st.t_rt]],d=[];
+  // boundary: for each step v_k..v_k+1 the site rides through for t_k
+  var prevT=null;pts.forEach(function(p,k){var vTop=k+1<pts.length?pts[k+1][0]:st.v_rt,tt=Math.max(p[1],0);
+   d.push((d.length?'L':'M')+X(tt).toFixed(1)+','+Y(p[0]).toFixed(1));d.push('L'+X(tt).toFixed(1)+','+Y(vTop).toFixed(1));prevT=tt;});
+  d.push('L'+X(tmax).toFixed(1)+','+Y(st.v_rt).toFixed(1));
+  s.push('<path d="'+d.join('')+'" fill="none" stroke="'+c+'" stroke-width="2.5" stroke-linejoin="round"><title>'+esc(st.id)+': rides through above and to the left of this line</title></path>');
+  if(j>=0){var v=S2.retained[i][j],tr=S2.trips[i][j];s.push('<circle cx="'+X(tc)+'" cy="'+Y(Math.min(v,1.05))+'" r="6" fill="'+(tr?'var(--vw)':'var(--bg)')+'" stroke="'+c+'" stroke-width="2.5"><title>'+esc(st.id)+': '+v.toFixed(3)+' pu for '+tc+' s - '+(tr?'trips':'rides through')+'</title></circle>');}});
+ s.push('</svg>');
+ var key=SITES.map(function(st,i){return '<span><i style="background:'+PAL[i%PAL.length]+'"></i>'+esc(st.id)+(st.curve&&st.curve.length?' (curve)':'')+'</span>';});
+ q('#rtchart').innerHTML=s.join('')+'<div class="keyrow">'+key.join('')+'<span>dots: '+(j>=0?'fault at '+esc(fname(selBus))+'; filled = trips':'select a fault on the map')+'</span></div>';}
 
 /* ---------------- Screen 3 ---------------- */
 function s3(){
- if(!has3){q('#s3sum').innerHTML='<p class="empty">No bus fault trips any site.</p>';q('.s3g').style.display='none';return;}
- q('#s3sum').innerHTML='<div class="dgrid"><div><span>Worst fault</span><b>bus '+esc(S3.worst_fault_bus)+'</b></div><div><span>MW tripped</span><b>'+fmtI(S3.worst_mw)+' of '+fmtI(S3.total_site_mw)+
+ q('.s3g').style.display='';
+ if(!has3){q('#s3sum').innerHTML='<p class="empty">No fault trips any site.</p>';q('.s3g').style.display='none';return;}
+ q('#s3sum').innerHTML='<div class="dgrid"><div><span>Worst fault</span><b>'+esc(fname(S3.worst_fault_bus))+'</b></div><div><span>MW tripped</span><b>'+fmtI(S3.worst_mw)+' of '+fmtI(S3.total_site_mw)+
   '</b></div><div><span>Sites</span><b>'+esc(S3.worst_sites.join(', '))+'</b></div><div><span>Faults tripping any site</span><b>'+S3.faults_tripping_any+'</b></div><div><span>Loss limit</span><b>'+
   (S3.loss_limit_mw!=null?fmtI(S3.loss_limit_mw)+' MW ('+S3.faults_over_limit.length+' over)':'not set')+'</b></div></div>';
  var ids=Object.keys(S3.co_trip),h=['<table><thead><tr><th></th>'];ids.forEach(function(a){h.push('<th class="n">'+esc(a)+'</th>');});h.push('</tr></thead><tbody>');
  ids.forEach(function(a){h.push('<tr><th class="rowh">'+esc(a)+'</th>');ids.forEach(function(b){var v=S3.co_trip[a][b];h.push('<td class="n"'+(a!==b&&v>0?' style="color:var(--wk);font-weight:700"':'')+'>'+v+'</td>');});h.push('</tr>');});
  h.push('</tbody></table>');q('#s3co').innerHTML=h.join('');
- var T=S3.trip_sets||[],lim=S3.loss_limit_mw,sim={};EV.forEach(function(e,i){sim[String(e.r.fault_bus)]=i+1;});
- h=['<table class="cmp"><thead><tr><th class="n">Set</th><th class="n">MW</th><th>Sites</th><th class="n">Faults</th><th class="n">Worst bus</th></tr></thead><tbody>'];
+ var T=S3.trip_sets||[],lim=S3.loss_limit_mw,sim={};if(!edited)EV.forEach(function(e,i){sim[String(e.r.fault_bus)]=i+1;});
+ h=['<table class="cmp"><thead><tr><th class="n">Set</th><th class="n">MW</th><th>Sites</th><th class="n">Faults</th><th class="n">Worst fault</th></tr></thead><tbody>'];
  T.forEach(function(t,i){var over=lim!=null&&t.mw_tripped>lim,ev=sim[String(t.worst_fault_bus)];
   h.push('<tr><td class="n">'+(i+1)+'</td><td class="n"'+(over?' style="color:var(--vw);font-weight:700"':'')+'>'+fmtI(t.mw_tripped)+(over?' (over)':'')+'</td><td>'+esc(t.sites_tripped.join(', '))+
-   '</td><td class="n" title="'+esc('Fault buses: '+t.fault_buses.join(' '))+'">'+t.n_faults+'</td><td class="n">'+esc(t.worst_fault_bus)+(ev?' <span class="sub">event '+ev+'</span>':'')+'</td></tr>');});
+   '</td><td class="n" title="'+esc('Faults: '+t.fault_buses.map(fshort).join(', '))+'">'+t.n_faults+'</td><td class="n">'+esc(fshort(t.worst_fault_bus))+(ev?' <span class="sub">event '+ev+'</span>':'')+'</td></tr>');});
  h.push('</tbody></table>');q('#s3sets').innerHTML=T.length?h.join(''):'<p class="empty">No fault trips a site.</p>';}
 function s3chart(){if(!has3)return;
- var F=S3.top_faults,W=boxW('#s3chart'),narrow=W<520,lab=56,bh=narrow?34:24,H=F.length*bh+52,mx=Math.max(S3.total_site_mw,S3.loss_limit_mw||0)*1.02,end=narrow?20:Math.min(230,W*0.36);
+ var F=S3.top_faults,W=boxW('#s3chart'),narrow=W<520,lab=Math.min(130,16+7*Math.max.apply(null,F.map(function(f){return fshort(f.fault_bus).length;}).concat([5]))),bh=narrow?34:24,H=F.length*bh+52,mx=Math.max(S3.total_site_mw,S3.loss_limit_mw||0)*1.02,end=narrow?20:Math.min(230,W*0.36);
  function X(v){return lab+(W-lab-end)*v/mx;}
  var s=['<svg class="chart" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="MW tripped by the worst faults">'];
  for(var g=0;g<=mx;g+=niceStep(mx)){s.push('<line class="gl" x1="'+X(g)+'" x2="'+X(g)+'" y1="16" y2="'+(H-34)+'"/><text x="'+X(g)+'" y="'+(H-20)+'" text-anchor="middle">'+fmtI(g)+'</text>');}
  F.forEach(function(f,i){var y=18+i*bh,over=S3.loss_limit_mw!=null&&f.mw_tripped>S3.loss_limit_mw,txt=fmtI(f.mw_tripped)+' MW'+(over?' (over)':'')+' · '+f.sites_tripped.join(', ');
-  s.push('<text class="lab" x="'+(lab-8)+'" y="'+(y+12)+'" text-anchor="end">bus '+esc(f.fault_bus)+'</text>');
+  s.push('<text class="lab" x="'+(lab-8)+'" y="'+(y+12)+'" text-anchor="end">'+esc(fshort(f.fault_bus))+'</text>');
   s.push('<rect class="bar" x="'+lab+'" y="'+(y+2)+'" width="'+Math.max(X(f.mw_tripped)-lab,1)+'" height="'+(narrow?12:bh-9)+'" rx="3" fill="'+(over?'var(--vw)':'var(--wk)')+'"><title>'+esc(txt)+'</title></rect>');
   s.push(narrow?'<text x="'+lab+'" y="'+(y+26)+'">'+esc(txt)+'</text>':'<text x="'+(X(f.mw_tripped)+6)+'" y="'+(y+12)+'">'+esc(txt)+'</text>');});
  if(S3.loss_limit_mw!=null)s.push('<line class="lim" x1="'+X(S3.loss_limit_mw)+'" x2="'+X(S3.loss_limit_mw)+'" y1="12" y2="'+(H-34)+'" stroke="var(--vw)"/><text x="'+X(S3.loss_limit_mw)+'" y="10" text-anchor="middle" style="fill:var(--vw)">loss limit '+fmtI(S3.loss_limit_mw)+' MW</text>');
@@ -809,6 +961,7 @@ function lineChart(target,t,series,opt){
  s.push('<text x="12" y="'+(T+(H-T-B)/2)+'" transform="rotate(-90 12 '+(T+(H-T-B)/2)+')" text-anchor="middle">'+esc(opt.ylabel)+'</text>');
  if(opt.band&&opt.band.t1>t0){var bx=X(Math.max(opt.band.t0,t0)),bw=Math.max(X(opt.band.t1)-bx,2);s.push('<rect x="'+bx+'" y="'+T+'" width="'+bw+'" height="'+(H-T-B)+'" fill="var(--wk)" opacity=".18"/><text x="'+(bx+bw+4)+'" y="'+(T+10)+'">'+esc(opt.band.label)+'</text>');}
  (opt.hl||[]).forEach(function(h){if(h.v==null||!isFinite(h.v))return;s.push('<line class="lim" x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(h.v)+'" y2="'+Y(h.v)+'" stroke="'+h.c+'"/>');});
+ (opt.marks||[]).forEach(function(m){if(m.t<t0||m.t>t1)return;s.push('<line class="lim" x1="'+X(m.t)+'" x2="'+X(m.t)+'" y1="'+T+'" y2="'+(H-B)+'" stroke="var(--ok)"/><text x="'+(X(m.t)+4)+'" y="'+(T+22)+'" style="fill:var(--ok)">'+esc(m.label)+'</text>');});
  series.forEach(function(sr){var p=[];for(var i=0;i<t.length;i++){var v=sr.y[i];if(v==null||!isFinite(v))continue;p.push((p.length?'L':'M')+X(t[i]).toFixed(1)+','+Y(v).toFixed(1));}
   s.push('<path d="'+p.join('')+'" fill="none" stroke="'+sr.c+'" stroke-width="'+(sr.w||2)+'" stroke-linejoin="round"'+(sr.dash?' stroke-dasharray="'+sr.dash+'"':'')+'/>');});
  s.push('<line class="cursor" x1="'+L+'" x2="'+L+'" y1="'+T+'" y2="'+(H-B)+'" style="display:none"/></svg>');
@@ -823,13 +976,14 @@ function isFaultBus(id){var E=EV[curEv];return !!(E&&String(E.r.fault_bus)===Str
 function evBand(R){return R.mode==='fault'?{t0:1,t1:1+R.clearing_time_s,label:'fault '+(1).toFixed(2)+'–'+(1+R.clearing_time_s).toFixed(2)+' s'}:{t0:1,t1:1.02,label:'sites trip'};}
 function s4(){
  if(!EV.length){q('#s4sum').innerHTML='<p class="empty">Screen 4 was not run. '+esc(D.s4_skipped||'')+'</p>';['.s4g','#s4cmp','#evtabs'].forEach(function(id){q(id).style.display='none';});return;}
- var tabs=q('#evtabs');EV.forEach(function(e,k){var b=el('button',{type:'button','class':'dbtn',role:'tab','data-k':k,title:'Fault at bus '+e.r.fault_bus+', '+fmtI(e.r.mw_tripped)+' MW tripped'},'Event '+(k+1)+' · bus '+esc(e.r.fault_bus)+' · '+fmtI(e.r.mw_tripped)+' MW');
+ var tabs=q('#evtabs');EV.forEach(function(e,k){var b=el('button',{type:'button','class':'dbtn',role:'tab','data-k':k,title:'Fault at '+fname(e.r.fault_bus)+', '+fmtI(e.r.mw_tripped)+' MW tripped'},'Event '+(k+1)+' · '+esc(fshort(e.r.fault_bus))+' · '+fmtI(e.r.mw_tripped)+' MW');
   b.addEventListener('click',function(){pickEvent(k);});tabs.appendChild(b);});
  var distinct=EV.length>1&&EV.every(function(e,i){return EV.every(function(f,j){return i===j||e.r.sites_tripped.join()!==f.r.sites_tripped.join();});});
  q('#evhint').innerHTML=(EV.length>1?'Event 1 is the worst fault. Select event 2'+(EV.length>2?' or '+EV.length:'')+' to compare'+(distinct?'; each event trips a different group of sites':'')+'. ':'')+'The playback starts automatically: pause it with \u275a\u275a, drag the slider, or change the speed.';
- var h=['<table><thead><tr><th>Event</th><th class="n">Fault bus</th><th class="n">MW tripped</th><th>Sites</th><th class="n">f peak Hz</th><th class="n">f settled Hz</th><th class="n">RoCoF Hz/s</th><th class="n">V max after clearing</th><th class="n">Angle spread</th><th>Status</th></tr></thead><tbody>'];
- EV.forEach(function(e,k){var R=e.r;h.push('<tr data-k="'+k+'" style="cursor:pointer"><td>'+(k+1)+'</td><td class="n">'+esc(R.fault_bus)+'</td><td class="n">'+fmtI(R.mw_tripped)+'</td><td>'+esc(R.sites_tripped.join(', '))+'</td><td class="n">'+fmt(R.f_max_hz,3)+'</td><td class="n">'+fmt(R.f_end_hz,3)+
-  '</td><td class="n">'+fmt(R.rocof_max_hz_s,3)+'</td><td class="n">'+fmt(R.v_max_post_pu,3)+' pu (bus '+esc(R.v_max_post_bus)+')</td><td class="n">'+fmt(R.angle_spread_max_deg,1)+'°</td><td>'+(R.completed?'<span class="pill ok">completed</span>':'<span class="pill flag">not completed</span>')+'</td></tr>');});
+ var anyBack=EV.some(function(e){return e.r.returns&&e.r.returns.length;});
+ var h=['<table><thead><tr><th>Event</th><th>Fault</th><th class="n">MW tripped</th><th>Sites</th><th class="n">f peak Hz</th><th class="n">f settled Hz</th><th class="n">RoCoF Hz/s</th><th class="n">V max after clearing</th>'+(anyBack?'<th class="n">MW back</th><th class="n">f min after return</th>':'')+'<th class="n">Angle spread</th><th>Status</th></tr></thead><tbody>'];
+ EV.forEach(function(e,k){var R=e.r;h.push('<tr data-k="'+k+'" style="cursor:pointer"><td>'+(k+1)+'</td><td>'+esc(fshort(R.fault_bus))+'</td><td class="n">'+fmtI(R.mw_tripped)+'</td><td>'+esc(R.sites_tripped.join(', '))+'</td><td class="n">'+fmt(R.f_max_hz,3)+'</td><td class="n">'+fmt(R.f_end_hz,3)+
+  '</td><td class="n">'+fmt(R.rocof_max_hz_s,3)+'</td><td class="n">'+fmt(R.v_max_post_pu,3)+' pu (bus '+esc(R.v_max_post_bus)+')</td>'+(anyBack?'<td class="n">'+fmtI(R.mw_returned||0)+'</td><td class="n">'+(R.returns&&R.returns.length?fmt(R.f_min_after_return_hz,3):'-')+'</td>':'')+'<td class="n">'+fmt(R.angle_spread_max_deg,1)+'°</td><td>'+(R.completed?'<span class="pill ok">completed</span>':'<span class="pill flag">not completed</span>')+'</td></tr>');});
  h.push('</tbody></table>');q('#s4tab').innerHTML=h.join('');if(EV.length<2)q('#s4cmp').style.display='none';
  qa('#s4tab tr[data-k]').forEach(function(tr){tr.addEventListener('click',function(){pickEvent(+tr.dataset.k);window.scrollTo({top:0,behavior:REDUCED?'auto':'smooth'});});});
  q('#pp').addEventListener('click',function(){playing?stopPlay():startPlay();});
@@ -842,12 +996,15 @@ function s4(){
 function setEvent(k){curEv=k;var E=EV[k],R=E.r;
  qa('#evtabs button').forEach(function(b){var on=+b.dataset.k===k;b.classList.toggle('on',on);b.setAttribute('aria-selected',on?'true':'false');});
  var h=[];if(!R.completed)h.push('<p class="warn">'+esc(R.message)+'</p>');
- h.push('<p style="margin:2px 0 6px">'+(R.mode==='fault'?('Three-phase fault at bus <b>'+esc(R.fault_bus)+'</b> at t = 1 s, cleared in '+R.clearing_time_s+' s; '):('No fault simulated; the sites that trip for a fault at bus <b>'+esc(R.fault_bus)+'</b>: '))+
-  '<b>'+fmtI(R.mw_tripped)+' MW</b> disconnected at t = 1 s ('+esc(R.sites_tripped.join(', ')||'none')+'). Loads: constant '+esc(R.load_model)+'.</p>');
+ if(edited)h.push('<p class="warn">The sites were edited in this page. Screen 4 shows the simulation of the run\'s sites; rerun with the downloaded sites file to update it.</p>');
+ var back=R.returns&&R.returns.length?' Back from backup: <b>'+fmtI(R.mw_returned)+' MW</b> ('+R.returns.map(function(x){return esc(x[0])+' at '+x[1]+' s';}).join(', ')+').':'';
+ h.push('<p style="margin:2px 0 6px">'+(R.mode==='fault'?('Three-phase fault at <b>'+esc(fname(R.fault_bus))+'</b> at t = 1 s, cleared in '+R.clearing_time_s+' s; '):('No fault simulated; the sites that trip for a fault at <b>'+esc(fname(R.fault_bus))+'</b>: '))+
+  '<b>'+fmtI(R.mw_tripped)+' MW</b> disconnected at t = 1 s ('+esc(R.sites_tripped.join(', ')||'none')+').'+back+' Loads: constant '+esc(R.load_model)+'.</p>');
  h.push('<div class="dgrid"><div><span>Frequency peak</span><b>'+fmt(R.f_max_hz,3)+' Hz</b></div><div><span>Settled</span><b>'+fmt(R.f_end_hz,3)+' Hz</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">hand est. '+fmt(R.f0_hz+R.df_end_hand_hz,3)+'</span></div>'+
   '<div><span>Largest RoCoF</span><b>'+fmt(R.rocof_max_hz_s,3)+' Hz/s</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">hand est. '+fmt(R.rocof_hand_hz_s,3)+'</span></div>'+
   '<div><span>Highest V after clearing</span><b>'+fmt(R.v_max_post_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_max_post_bus)+'</span></div>'+
-  '<div><span>Highest V at end</span><b>'+fmt(R.v_end_max_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_end_max_bus)+'</span></div><div><span>Rotor-angle spread</span><b>'+fmt(R.angle_spread_max_deg,1)+'°</b></div></div>');
+  '<div><span>Highest V at end</span><b>'+fmt(R.v_end_max_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_end_max_bus)+'</span></div><div><span>Rotor-angle spread</span><b>'+fmt(R.angle_spread_max_deg,1)+'°</b></div>'+
+  (R.returns&&R.returns.length?'<div><span>Lowest f after return</span><b>'+fmt(R.f_min_after_return_hz,3)+' Hz</b></div><div><span>Voltage drop on return</span><b>'+fmt(R.v_drop_on_return_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_drop_on_return_bus)+'</span></div>':'')+'</div>');
  q('#s4sum').innerHTML=h.join('');
  q('#s4play').style.display=E.anim?'':'none';if(E.anim){var sl=q('#pslider');sl.max=E.anim.t.length-1;fi=0;sl.value=0;}
  if(cur==='s4'){s4Sizes();VMAP.render();drawCharts();}}
@@ -856,12 +1013,13 @@ function s4Sizes(){var wide=window.innerWidth>1180,top=q('section[data-v="s4"]>.
  hc=wide?Math.max(150,Math.min(260,Math.floor((window.innerHeight-used-150)/2))):200;
  q('#vmap').style.height=wide?Math.max(300,2*hc-30)+'px':'';return hc;}
 function drawCharts(){var E=EV[curEv],R=E.r,T=E.series;if(!T)return;var tall=s4Sizes();
- cursorF=lineChart('#s4f',T.t,[{name:'center-of-inertia frequency',y:T.f,c:'#0a9396'}],{label:'Frequency',ylabel:'Hz',dec:3,h:tall,
+ var marks=(R.returns||[]).map(function(x){return x[1];}).filter(function(v,i,a){return a.indexOf(v)===i;}).map(function(t){return {t:t,label:'demand back'};});
+ cursorF=lineChart('#s4f',T.t,[{name:'center-of-inertia frequency',y:T.f,c:'#0a9396'}],{label:'Frequency',ylabel:'Hz',dec:3,h:tall,marks:marks,
   hl:[{v:R.f0_hz,c:'var(--muted)',label:'nominal'},{v:R.f0_hz+R.df_end_hand_hz,c:'var(--wk)',label:'hand estimate, settled'}],band:evBand(R)});
  var t0=vZoom?(R.mode==='fault'?1+R.clearing_time_s:1)+0.02:-1,ix=[];T.t.forEach(function(v,i){if(v>=t0)ix.push(i);});function pick(a){return ix.map(function(i){return a[i];});}
  var sv=[{name:'highest at any bus',y:pick(T.vmax),c:'var(--muted)',w:1.5,dash:'5 3'}];Object.keys(T.v).forEach(function(b,i){
-  var ids=SITES.filter(function(s){return String(s.bus)===b;}).map(function(s){return s.id;});sv.push({name:'bus '+b+(ids.length?' ('+ids.join(', ')+')':''),y:pick(T.v[b]),c:PAL[i%PAL.length]});});
- cursorV=lineChart('#s4v',pick(T.t),sv,{label:'Bus voltages',ylabel:'pu',dec:vZoom?3:2,h:tall,hl:[],band:vZoom?null:evBand(R)});
+  var ids=RUN.sites.filter(function(s){return String(s.bus)===b;}).map(function(s){return s.id;});sv.push({name:'bus '+b+(ids.length?' ('+ids.join(', ')+')':''),y:pick(T.v[b]),c:PAL[i%PAL.length]});});
+ cursorV=lineChart('#s4v',pick(T.t),sv,{label:'Bus voltages',ylabel:'pu',dec:vZoom?3:2,h:tall,hl:[],band:vZoom?null:evBand(R),marks:marks});
  if(E.anim){var A=E.anim;if(cursorF)cursorF(A.t[fi]);if(cursorV)cursorV(A.t[fi]);}}
 function vColor(v){if(v==null)return 'var(--node)';
  function mix(a,b,f){return 'rgb('+[0,1,2].map(function(i){return Math.round(a[i]+(b[i]-a[i])*f);}).join(',')+')';}
@@ -870,35 +1028,175 @@ function vColor(v){if(v==null)return 'var(--node)';
  if(v<=1.05)return 'var(--node)';return mix(gry,vio,Math.min((v-1.05)/0.07,1));}
 var fi=0,playing=false,raf=null,lastTs=0,simT=0;
 function frame(i,quiet){var E=EV[curEv];if(!E)return;var A=E.anim;if(!A)return;fi=Math.max(0,Math.min(i,A.t.length-1));var t=A.t[fi],R=E.r;if(!quiet||!playing)simT=t;
- var faultOn=R.mode==='fault'&&t>=1&&t<1+R.clearing_time_s,tripped=t>=1;
+ var faultOn=R.mode==='fault'&&t>=1&&t<1+R.clearing_time_s,tripped=t>=1,backAt={};
+ (R.returns||[]).forEach(function(x){backAt[x[0]]=x[1];});
+ function off(id){return tripped&&R.sites_tripped.indexOf(id)>=0&&!(backAt[id]!=null&&t>=backAt[id]);}
+ qa('#vmap .lfring').forEach(function(c){c.style.display=(faultOn&&c.dataset.f===String(R.fault_bus))?'':'none';});
  qa('#vmap .bus').forEach(function(g){var id=g.dataset.b,vs=A.v[id],v=vs?vs[fi]:null,sh=g.querySelector('.shape'),r0=+g.dataset.r,rr=r0+(v==null?0:Math.min(Math.abs(1-v)*14,8)),x=+g.dataset.x,y=+g.dataset.y;
   sh.setAttribute('fill',vColor(v));
   if(sh.tagName==='rect'){sh.setAttribute('x',x-rr);sh.setAttribute('y',y-rr);sh.setAttribute('width',2*rr);sh.setAttribute('height',2*rr);}else sh.setAttribute('r',rr);
   var fr=g.querySelector('.fring');if(fr)fr.style.display=(faultOn&&String(R.fault_bus)===id)?'':'none';
   var vl=g.querySelector('.vlab');if(vl)vl.textContent=(v==null?'':v.toFixed(2));
-  qa('.site',g).forEach(function(p){p.classList.toggle('tripped',tripped&&R.sites_tripped.indexOf(p.dataset.site)>=0);});
-  qa('.xm',g).forEach(function(x2){x2.style.display=(tripped&&R.sites_tripped.indexOf(x2.dataset.site)>=0)?'':'none';});});
- var low=null;SITES.forEach(function(s){var vs=A.v[String(s.bus)];if(vs&&(low==null||vs[fi]<low.v))low={v:vs[fi],id:s.id};});
- var phase=faultOn?'<b class="c-vw">fault on</b>':(t<1?'before the event':(t<1+(R.mode==='fault'?R.clearing_time_s:0)+0.5?'fault cleared, recovering':'after the event'));
- q('#readout').innerHTML='t = <b>'+t.toFixed(2)+' s</b> · '+phase+' · f = <b>'+A.f[fi].toFixed(3)+' Hz</b>'+(low?' · lowest site <b>'+low.v.toFixed(2)+' pu</b> ('+esc(low.id)+')':'')+(tripped?' · '+fmtI(R.mw_tripped)+' MW off':'');
+  qa('.site',g).forEach(function(p){p.classList.toggle('tripped',off(p.dataset.site));});
+  qa('.xm',g).forEach(function(x2){x2.style.display=off(x2.dataset.site)?'':'none';});});
+ var mwOff=0;RUN.sites.forEach(function(s){if(R.sites_tripped.indexOf(s.id)>=0&&tripped){var tm=s.p_mw*s.frac;if(backAt[s.id]!=null&&t>=backAt[s.id])tm-=tm*(s.rfrac==null?1:s.rfrac);mwOff+=tm;}});
+ var low=null;RUN.sites.forEach(function(s){var vs=A.v[String(s.bus)];if(vs&&(low==null||vs[fi]<low.v))low={v:vs[fi],id:s.id};});
+ var anyBack=Object.keys(backAt).some(function(id){return t>=backAt[id];});
+ var phase=faultOn?'<b class="c-vw">fault on</b>':(t<1?'before the event':(anyBack?'<b class="c-ok">demand coming back</b>':(t<1+(R.mode==='fault'?R.clearing_time_s:0)+0.5?'fault cleared, recovering':'after the event')));
+ q('#readout').innerHTML='t = <b>'+t.toFixed(2)+' s</b> · '+phase+' · f = <b>'+A.f[fi].toFixed(3)+' Hz</b>'+(low?' · lowest site <b>'+low.v.toFixed(2)+' pu</b> ('+esc(low.id)+')':'')+(tripped?' · '+fmtI(Math.min(mwOff,R.mw_tripped))+' MW off':'');
  q('#pslider').value=fi;if(cursorF)cursorF(t);if(cursorV)cursorV(t);}
 function startPlay(){var E=EV[curEv];if(!E||!E.anim)return;if(fi>=E.anim.t.length-1)frame(0);playing=true;var b=q('#pp');b.innerHTML='&#10074;&#10074;';b.setAttribute('aria-label','Pause');lastTs=0;simT=E.anim.t[fi];raf=requestAnimationFrame(tick);}
 function stopPlay(){playing=false;if(raf)cancelAnimationFrame(raf);raf=null;var b=q('#pp');if(b){b.innerHTML='&#9654;';b.setAttribute('aria-label','Play');}}
 function tick(ts){if(!playing)return;var A=EV[curEv].anim;if(lastTs){var dt=Math.min((ts-lastTs)/1000,0.1)*(+q('#pspeed').value);
- var slow=(simT>=0.95&&simT<=2.2)?0.2:1;   // slow motion around the event so the fault and recovery are visible
+ var R0=EV[curEv].r,nearBack=(R0.returns||[]).some(function(x){return simT>=x[1]-0.05&&simT<=x[1]+1;});
+ var slow=((simT>=0.95&&simT<=2.2)||nearBack)?0.2:1;   // slow motion around the event so the fault and recovery are visible
  simT+=dt*slow;var j=fi;while(j<A.t.length-1&&A.t[j+1]<=simT)j++;if(j!==fi)frame(j,true);
  if(fi>=A.t.length-1){stopPlay();return;}}
  lastTs=ts;raf=requestAnimationFrame(tick);}
 
+/* ---------------- site editor: Screens 1 to 3 recomputed in the page ----------------
+   Same classical model as the Python tool: Z-bus of the run's network (flat start),
+   retained voltage |1 - Z[k,f] / Z[f,f]|, faults along lines from the closed form in zbus.py,
+   the site's ride-through rule, and Screen 3's ranking. Screen 4 and the power-flow columns
+   of Screen 1 need a rerun. */
+function zAt(i,j){var k=i*ED.n+j;return [ED.zr[k],ED.zi[k]];}
+function cdiv(a,b){var d=b[0]*b[0]+b[1]*b[1];return [(a[0]*b[0]+a[1]*b[1])/d,(a[1]*b[0]-a[0]*b[1])/d];}
+function rd(v,d){var p=Math.pow(10,d);return Math.round(v*p)/p;}
+function siteQ(s){var q=s.p_mw*Math.tan(Math.acos(s.pf));return s.lead?-q:q;}
+function pfStale(sites){var a=RUN.sites;if(sites.length!==a.length)return true;
+ return sites.some(function(s,i){var o=a[i];return s.id!==o.id||String(s.bus)!==String(o.bus)||s.p_mw!==o.p_mw||Math.abs(s.pf-o.pf)>1e-9||!!s.lead!==!!o.lead||s.frac!==o.frac;});}
+function recompute(sites){
+ var fc=ED.cols,stale=pfStale(sites);
+ var zff=fc.map(function(c){if(c.k==='b')return zAt(c.p,c.p);var a=c.a,zii=zAt(c.i,c.i),zjj=zAt(c.j,c.j),zij=zAt(c.i,c.j),w1=(1-a)*(1-a),w2=a*a,w3=2*a*(1-a),w4=a*(1-a);
+  return [w1*zii[0]+w2*zjj[0]+w3*zij[0]+w4*c.zr,w1*zii[1]+w2*zjj[1]+w3*zij[1]+w4*c.zi];});
+ var ret=[],trips=[];
+ sites.forEach(function(s){var k=ED.pos[String(s.bus)],rv=[],tv=[];
+  fc.forEach(function(c,j){var z;if(c.k==='b')z=zAt(k,c.p);else{var a=c.a,zi=zAt(k,c.i),zj=zAt(k,c.j);z=[(1-a)*zi[0]+a*zj[0],(1-a)*zi[1]+a*zj[1]];}
+   var r=cdiv(z,zff[j]),v=Math.max(Math.hypot(1-r[0],-r[1]),0);rv.push(v);tv.push(tripsAt(s,v)?1:0);});
+  ret.push(rv);trips.push(tv);});
+ var s1=sites.map(function(s,i){var k=ED.pos[String(s.bus)],z=zAt(k,k),sc=100/Math.hypot(z[0],z[1]),q=siteQ(s),o=RUN.s1[i];
+  var row={site_id:s.id,bus:s.bus,p_mw:s.p_mw,q_mvar:rd(q,3),scmva:rd(sc,1),x_over_r:z[0]>1e-12?rd(z[1]/z[0],2):null,scr_load:rd(sc/s.p_mw,2),
+   dv_inst_pct:rd(s.p_mw*s.frac*z[0]+q*s.frac*z[1],2)};
+  ['dv_dp_pct_per_100mw','dv_dq_pct_per_100mvar','v_pre_pu','dv_trip_poi_pct','dv_trip_max_pct','dv_trip_max_bus'].forEach(function(f){row[f]=stale?null:o[f];});
+  row.flag=stale?'rerun':o.flag;return row;});
+ var s2={fault_buses:S2.fault_buses,kv:S2.kv,info:S2.info,retained:ret.map(function(r){return r.map(function(v){return rd(v,4);});}),trips:trips};
+ return {s1:s1,s2:s2,s3:commonMode(sites,ret,trips),_ret:ret};}
+function commonMode(sites,ret,trips){
+ var F=S2.fault_buses,tmw=sites.map(function(s){return s.p_mw*s.frac;});
+ var faults=F.map(function(fb,j){var ids=[],mw=0;sites.forEach(function(s,i){if(trips[i][j]){ids.push(s.id);mw+=tmw[i];}});
+  return {fault_bus:fb,kind:S2.info[j].kind,kv:S2.kv[j],sites_tripped:ids,mw_tripped:rd(mw,3),_j:j};});
+ var mean=F.map(function(_,j){var a=0;sites.forEach(function(_,i){a+=ret[i][j];});return rd(sites.length?a/sites.length:0,9);});
+ var ranked=faults.slice().sort(function(a,b){return (b.mw_tripped-a.mw_tripped)||(b.sites_tripped.length-a.sites_tripped.length)||(mean[a._j]-mean[b._j])||(a._j-b._j);});
+ function clean(f){return {fault_bus:f.fault_bus,kind:f.kind,kv:f.kv,sites_tripped:f.sites_tripped,mw_tripped:f.mw_tripped};}
+ var w=ranked[0],co={},lim=SET.loss_limit_mw;
+ sites.forEach(function(a,i){co[a.id]={};sites.forEach(function(b,k){var n=0;F.forEach(function(_,j){if(trips[i][j]&&trips[k][j])n++;});co[a.id][b.id]=n;});});
+ var sets=[],byKey={};ranked.forEach(function(f){if(!(f.mw_tripped>0))return;var key=f.sites_tripped.join('\u0001');
+  if(!byKey[key]){byKey[key]={sites_tripped:f.sites_tripped,mw_tripped:f.mw_tripped,worst_fault_bus:f.fault_bus,fault_buses:[]};sets.push(byKey[key]);}byKey[key].fault_buses.push(f.fault_bus);});
+ sets.forEach(function(t){t.n_faults=t.fault_buses.length;});
+ return {worst_fault_bus:w&&w.mw_tripped>0?w.fault_bus:null,worst_mw:w?w.mw_tripped:0,worst_sites:w?w.sites_tripped:[],total_site_mw:rd(tmw.reduce(function(a,b){return a+b;},0),3),
+  faults_tripping_any:faults.filter(function(f){return f.sites_tripped.length;}).length,faults_tripping_multiple_sites:faults.filter(function(f){return f.sites_tripped.length>1;}).length,
+  top_faults:ranked.slice(0,10).filter(function(f){return f.mw_tripped>0;}).map(clean),co_trip:co,loss_limit_mw:lim,
+  faults_over_limit:ranked.filter(function(f){return lim!=null&&f.mw_tripped>lim;}).map(clean),trip_sets:sets};}
+
+var EDIT=null;          // the sites as edited (null until the first change)
+var BUSES=ED?Object.keys(ED.pos):[];
+function edRows(){return EDIT||RUN.sites;}
+function edDefault(bus){var ids=edRows().map(function(s){return s.id;}),n=edRows().length+1,id='NEW-'+n;while(ids.indexOf(id)>=0){n++;id='NEW-'+n;}
+ return {id:id,bus:bus,p_mw:200,q_mvar:0,pf:0.98,lead:false,v_rt:0.7,t_rt:0,frac:1,trip_mw:200,name:'added in the dashboard',curve:[],ret:null,rfrac:1};}
+function edAdd(bus){if(!ED)return;var rows=JSON.parse(JSON.stringify(edRows()));rows.push(edDefault(bus==null?BUSES[0]:bus));apply(rows);if(cur!=='overview')show('overview');
+ var p=q('#edpanel');if(p&&p.scrollIntoView)p.scrollIntoView({behavior:REDUCED?'auto':'smooth',block:'start'});}
+function curveText(s){return (s.curve||[]).map(function(p){return p[0]+':'+p[1];}).join(', ');}
+// One input per field; checks follow sites.py.
+var FIELDS=[['id','Site','text','wid'],['bus','Bus','bus','w2'],['p_mw','MW','num','w1'],['pf','Power factor','num','w2'],['lead','Type','pft','wt'],
+ ['v_rt','Rides through at or above (pu)','num','w2'],['t_rt','...below it for up to (s)','num','w2'],['curve','Ride-through curve (pu:s, ...)','text','w3'],
+ ['frac','Trip fraction','num','w2'],['ret','Back after (s)','num','w2'],['rfrac','Share back','num','w2']];
+function edTable(){var rows=edRows(),h=['<table><thead><tr>'];FIELDS.forEach(function(f){h.push('<th>'+f[1]+'</th>');});h.push('<th></th></tr></thead><tbody>');
+ rows.forEach(function(s,i){h.push('<tr>');FIELDS.forEach(function(f){var k=f[0],v=k==='curve'?curveText(s):(k==='ret'?(s.ret==null?'':s.ret):s[k]),cl=f[3];
+  if(f[2]==='pft')h.push('<td class="'+cl+'"><select data-i="'+i+'" data-f="lead" aria-label="Power factor type, '+esc(s.id)+'"><option value="0"'+(s.lead?'':' selected')+'>lagging</option><option value="1"'+(s.lead?' selected':'')+'>leading</option></select></td>');
+  else h.push('<td class="'+cl+'"><input data-i="'+i+'" data-f="'+k+'" value="'+esc(v)+'" aria-label="'+esc(f[1]+', '+s.id)+'"'+(f[2]==='bus'?' list="ed-buses"':'')+(f[2]==='num'||f[2]==='bus'?' inputmode="decimal"':'')+'></td>');});
+  h.push('<td><button type="button" class="dbtn rm" data-rm="'+i+'" aria-label="Remove '+esc(s.id)+'">&times;</button></td></tr>');});
+ h.push('</tbody></table><datalist id="ed-buses">'+BUSES.map(function(b){return '<option value="'+esc(b)+'">';}).join('')+'</datalist>');
+ q('#ed-tab').innerHTML=h.join('');
+ qa('#ed-tab input,#ed-tab select').forEach(function(inp){inp.addEventListener('change',edChange);});
+ qa('#ed-tab [data-rm]').forEach(function(b){b.addEventListener('click',function(){var rows=JSON.parse(JSON.stringify(edRows()));rows.splice(+b.dataset.rm,1);apply(rows);});});}
+function num(t){t=String(t).trim();if(t==='')return NaN;var v=Number(t);return isFinite(v)?v:NaN;}
+function check(s,rows,i){var e=[];
+ if(!String(s.id).trim())e.push(['id','The site name is blank.']);
+ if(rows.some(function(o,k){return k!==i&&o.id===s.id;}))e.push(['id','Site name '+s.id+' is used twice.']);
+ if(ED.pos[String(s.bus)]==null)e.push(['bus','Bus '+s.bus+' is not in the network (or is a transformer star point).']);
+ if(!(s.p_mw>0))e.push(['p_mw','MW must be greater than 0.']);
+ if(!(s.pf>0&&s.pf<=1))e.push(['pf','The power factor must be greater than 0 and at most 1.']);
+ if(!(s.v_rt>0&&s.v_rt<1))e.push(['v_rt','The ride-through voltage must be between 0 and 1 pu.']);
+ if(!(s.t_rt>=0))e.push(['t_rt','The ride-through time cannot be negative.']);
+ if(!(s.frac>=0&&s.frac<=1))e.push(['frac','The trip fraction must be between 0 and 1.']);
+ if(s.ret!=null&&!(s.ret>0&&s.ret<=120))e.push(['ret','The return delay must be greater than 0 and at most 120 s (blank: no return).']);
+ if(!(s.rfrac>=0&&s.rfrac<=1))e.push(['rfrac','The share that comes back must be between 0 and 1.']);
+ var seen={};(s.curve||[]).forEach(function(p){if(!(p[0]>=0&&p[0]<s.v_rt))e.push(['curve','Curve voltages must be at least 0 and below '+s.v_rt+' pu.']);if(!(p[1]>=0))e.push(['curve','Curve times cannot be negative.']);
+  if(seen[p[0]])e.push(['curve','The curve has two points at '+p[0]+' pu.']);seen[p[0]]=1;});
+ return e;}
+function edChange(ev){var t=ev.target,i=+t.dataset.i,f=t.dataset.f,rows=JSON.parse(JSON.stringify(edRows())),s=rows[i],v=t.value,bad=false;
+ if(f==='id'||f==='bus')s[f]=String(v).trim();
+ else if(f==='lead')s.lead=v==='1';
+ else if(f==='curve'){var pts=[];String(v).split(/[,;]/).forEach(function(part){part=part.trim();if(!part)return;var m=part.split(':');var a=num(m[0]),b=num(m[1]);if(m.length!==2||isNaN(a)||isNaN(b))bad=true;else pts.push([a,b]);});s.curve=pts.sort(function(a,b){return a[0]-b[0];});}
+ else if(f==='ret'){s.ret=String(v).trim()===''?null:num(v);if(s.ret!=null&&isNaN(s.ret))bad=true;}
+ else{s[f]=num(v);if(isNaN(s[f]))bad=true;}
+ var errs=bad?[[f,'"'+v+'" is not valid here (numbers only'+(f==='curve'?'; write points as pu:s, for example 0.5:0.05, 0.6:0.2':'')+').']]:check(s,rows,i);
+ qa('#ed-tab [data-i="'+i+'"]').forEach(function(x){x.removeAttribute('aria-invalid');});
+ if(errs.length){errs.forEach(function(e){var x=q('#ed-tab [data-i="'+i+'"][data-f="'+e[0]+'"]');if(x)x.setAttribute('aria-invalid','true');});
+  q('#ed-msg').innerHTML='<p class="warn">'+esc(s.id||('Row '+(i+1)))+': '+esc(errs[0][1])+' Results are not updated until this is fixed.</p>';return;}
+ q('#ed-msg').innerHTML='';apply(rows);}
+function apply(rows){rows.forEach(function(s){var q0=siteQ(s);s.q_mvar=rd(q0,3);s.trip_mw=rd(s.p_mw*s.frac,3);});
+ EDIT=rows;edited=JSON.stringify(rows)!==JSON.stringify(RUN.sites);
+ if(!rows.length){q('#ed-msg').innerHTML='<p class="warn">Add at least one site to screen.</p>';edTable();return;}
+ if(!edited){SITES=RUN.sites;S1=RUN.s1;S2=RUN.s2;S3=RUN.s3;EDIT=null;}
+ else{var r=recompute(rows);SITES=rows;S1=r.s1;S2=r.s2;S3=r.s3;}
+ derive();refreshAll();}
+function refreshAll(){kpis();badges();s1();s2();s2tab();s3();if(drawn.s1)s1chart();if(drawn.s2)rtchart();if(drawn.s3)s3chart();
+ MAP.render();select(has3&&(selBus==null||S2.fault_buses.map(String).indexOf(selBus)<0&&!ED.pos[selBus])?S3.worst_fault_bus:(selBus||S2.fault_buses[0]));
+ notes();banner();edTable();if(EV.length)setEvent(curEv);}
+function sitesCsv(rows){var head=['site_id','bus','p_mw','power_factor','pf_type','ride_through_v_pu','ride_through_t_s','trip_fraction','return_delay_s','return_fraction','name'];
+ return csv([head].concat(rows.map(function(s){return [s.id,s.bus,s.p_mw,rd(s.pf,6),s.lead?'leading':'lagging',s.v_rt,s.t_rt,s.frac,s.ret==null?'':s.ret,s.ret==null?'':(s.rfrac==null?1:s.rfrac),s.name||''];})));}
+function curvesCsv(rows){var r=[['site_id','v_pu','t_s']];rows.forEach(function(s){(s.curve||[]).forEach(function(p){r.push([s.id,p[0],p[1]]);});});return csv(r);}
+function hasCurves(){return edRows().some(function(s){return s.curve&&s.curve.length;});}
+function rerunCmd(){var net=/^ieee39$/.test(D.network)?'ieee39':'YOUR_NETWORK',c='largeload-screen run '+net+' --sites edited_sites.csv';
+ if(hasCurves())c+=' --ride-through edited_curves.csv';
+ if(SET.clearing_time_s!==0.1)c+=' --clearing-time '+SET.clearing_time_s;
+ if(SET.loss_limit_mw!=null)c+=' --loss-limit '+SET.loss_limit_mw;
+ var lp=(SET.line_points_pct||[]).join(',');if(lp!=='50')c+=' --line-faults '+(lp||'none');
+ if(SET.fault_min_kv)c+=' --fault-min-kv '+SET.fault_min_kv;
+ if(SET.dv_watch_pct!==3)c+=' --dv-watch '+SET.dv_watch_pct;if(SET.dv_flag_pct!==5)c+=' --dv-flag '+SET.dv_flag_pct;
+ return c+' --dashboard dashboard.html --open';}
+function banner(){var b=q('#edban');if(!edited){b.hidden=true;b.innerHTML='';return;}b.hidden=false;
+ b.innerHTML='<span><b>Sites edited.</b> Screens 1 to 3 are recomputed in this page; Screen 4 and the power-flow columns are from the run. To update everything, download the sites file and rerun:</span><code>'+esc(rerunCmd())+'</code>'+
+  '<button type="button" class="dbtn" id="ban-dl">Download sites file</button><button type="button" class="dbtn" id="ban-reset">Reset</button>';
+ q('#ban-dl').addEventListener('click',dlSites);q('#ban-reset').addEventListener('click',edReset);}
+function dlSites(){download('edited_sites.csv',sitesCsv(edRows()),'text/csv');}
+function edReset(){q('#ed-msg').innerHTML='';apply(JSON.parse(JSON.stringify(RUN.sites)));}
+function editorInit(){var hint=q('#ed-hint');
+ if(!ED){hint.textContent=(D.ed&&D.ed.off)||'The site editor is not available for this run.';['#ed-add','#ed-reset'].forEach(function(id){q(id).style.display='none';});
+  q('#ed-dl').addEventListener('click',dlSites);q('#ed-dlc').addEventListener('click',function(){download('curves.csv',curvesCsv(edRows()),'text/csv');});
+  var h=['<table><thead><tr><th>Site</th><th class="n">Bus</th><th class="n">MW</th><th class="n">Threshold</th><th class="n">Trip fraction</th></tr></thead><tbody>'];
+  RUN.sites.forEach(function(s){h.push('<tr><td>'+esc(s.id)+'</td><td class="n">'+esc(s.bus)+'</td><td class="n">'+fmtI(s.p_mw)+'</td><td class="n">'+thrText(s)+'</td><td class="n">'+s.frac+'</td></tr>');});
+  q('#ed-tab').innerHTML=h.join('')+'</tbody></table>';return;}
+ hint.innerHTML='Change a value, add a site (or select a bus on the map and choose <em>Add a site at bus …</em>), or remove one: Screens 1 to 3, the map and the key numbers update at once. Screen 4 needs a rerun with the downloaded sites file.';
+ q('#ed-add').addEventListener('click',function(){edAdd(selBus&&!isLine(selBus)&&ED.pos[selBus]!=null?selBus:null);});
+ q('#ed-reset').addEventListener('click',edReset);q('#ed-dl').addEventListener('click',dlSites);
+ q('#ed-dlc').addEventListener('click',function(){download('edited_curves.csv',curvesCsv(edRows()),'text/csv');});
+ edTable();}
+window.LLS={recompute:function(sites){return recompute(sites);},apply:apply,state:function(){return {sites:SITES,s1:S1,s2:S2,s3:S3,edited:edited};}};
+
 /* ---------------- notes ---------------- */
 function notes(){var labels={clearing_time_s:'Fault clearing time (s)',dv_watch_pct:'Voltage-change "watch" limit (%)',dv_flag_pct:'Voltage-change "flag" limit (%)',
- fault_min_kv:'Lowest faulted voltage (kV)',prefault:'Pre-fault voltage (Screen 2)',loss_limit_mw:'Loss limit (MW, Screen 3)'};
- var h=['<table><tbody>'];Object.keys(SET).forEach(function(k){h.push('<tr><th class="rowh">'+esc(labels[k]||k)+'</th><td>'+esc(SET[k]==null?'not set':SET[k])+'</td></tr>');});
- SITES.forEach(function(s){h.push('<tr><th class="rowh">Site '+esc(s.id)+' (bus '+esc(s.bus)+')</th><td style="white-space:normal">'+fmtI(s.p_mw)+' MW; rides through at or above '+s.v_rt+' pu'+(s.t_rt>0?', or below it for up to '+s.t_rt+' s':'')+'; '+Math.round(s.frac*100)+'% of demand trips</td></tr>');});
+ fault_min_kv:'Lowest faulted voltage (kV)',prefault:'Pre-fault voltage (Screen 2)',loss_limit_mw:'Loss limit (MW, Screen 3)',line_points_pct:'Faults along lines (% of length)'};
+ var h=['<table><tbody>'];Object.keys(SET).forEach(function(k){var v=SET[k];if(k==='line_points_pct')v=v&&v.length?v.join(', '):'none (bus faults only)';h.push('<tr><th class="rowh">'+esc(labels[k]||k)+'</th><td>'+esc(v==null?'not set':v)+'</td></tr>');});
+ if(edited)h.push('<tr><th class="rowh">Sites</th><td style="white-space:normal"><b>Edited in the dashboard</b>: Screens 1 to 3 recomputed in the page (classical model, flat start); Screen 4 and the power-flow columns are from the run.</td></tr>');
+ SITES.forEach(function(s){h.push('<tr><th class="rowh">Site '+esc(s.id)+' (bus '+esc(s.bus)+')</th><td style="white-space:normal">'+fmtI(s.p_mw)+' MW; rides through at or above '+s.v_rt+' pu'+
+  (s.curve&&s.curve.length?', below it along its curve ('+s.curve.map(function(p){return p[0]+' pu: '+p[1]+' s';}).join('; ')+')':(s.t_rt>0?', or below it for up to '+s.t_rt+' s':''))+'; '+Math.round(s.frac*100)+'% of demand trips'+
+  (s.ret!=null?'; '+Math.round((s.rfrac==null?1:s.rfrac)*100)+'% of that comes back after '+s.ret+' s':'')+'</td></tr>');});
  h.push('<tr><th class="rowh">Map layout</th><td>'+esc(M.layout)+'</td></tr><tr><th class="rowh">Network</th><td>'+esc(D.network)+'</td></tr><tr><th class="rowh">Tool version</th><td>'+esc(D.version)+'</td></tr></tbody></table>');
  q('#settab').innerHTML=h.join('');q('#notes').innerHTML=D.notes.map(function(n){return '<li>'+esc(n)+'</li>';}).join('');}
 
-s1();q('#s2sort').addEventListener('change',s2);s2();s2tab();s3();s4();notes();
+s1();q('#s2sort').addEventListener('change',s2);q('#s2kind').addEventListener('change',s2);s2();s2tab();s3();s4();notes();editorInit();
 select(has3?S3.worst_fault_bus:S2.fault_buses[0]);
 var start=(location.hash||'').slice(1);show(views.some(function(v){return v.dataset.v===start;})?start:'overview');
 window.addEventListener('beforeprint',function(){stopPlay();views.forEach(function(v){v.style.display='block';});MAP.render();s1chart();s3chart();if(EV.length)drawCharts();});

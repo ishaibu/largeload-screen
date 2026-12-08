@@ -18,11 +18,12 @@ specifies, and check their current status.
 | 1. Site strength | Post-trip power flow holds transformer taps and switched shunts fixed; reactive limits are enforced | Shows the voltage change before slow controls act. Taps and shunts usually reduce it over the following minutes. |
 | 1. Site strength | No standard short-circuit-ratio threshold exists for loads | The load SCR is shown for context and is never flagged. |
 | 2. Fault-dip exposure | Classical model: 1.0 pu pre-fault voltage, sub-transient machine reactances, loads and line charging ignored, nominal transformer ratios, IBRs contribute no fault current | Conservative at the fault instant (lower dips than the time-domain check by up to 0.02 pu), but the dip can **deepen** as machine fluxes decay: up to 0.08 pu after 20 ms in the IEEE 14-bus check. |
-| 2. Fault-dip exposure | Three-phase bolted faults at buses only | Unbalanced faults (more common, usually shallower dips on some phases) and faults along lines are not screened. |
-| 2. Fault-dip exposure | One clearing time for every fault; one voltage/time threshold per site | Backup clearing, breaker failure and full ride-through curves are not modeled. |
+| 2. Fault-dip exposure | Three-phase bolted faults at buses and at chosen points along lines (50% by default) | Unbalanced faults (more common, usually shallower dips on some phases) are not screened; the deepest dip along a line can lie between the points screened. |
+| 2. Fault-dip exposure | One clearing time for every fault; ride-through curves read as steps between the points given | Backup clearing and breaker failure are not modeled; a curve is only as good as its points. |
 | 3. Common-mode trip | MW from Screen 2's trip decisions, at full site demand | Inherits all Screen 2 limits. Real demand varies hour to hour. |
 | 4. Load-loss dynamics | The fault is cleared without disconnecting equipment | Post-fault network is stronger than after a real line trip. |
-| 4. Load-loss dynamics | Site demand modeled like other loads (constant impedance by default); no return from backup power | Ride-through behavior inside the site (UPS controls, staged reconnection, ramping back) is not simulated. |
+| 4. Load-loss dynamics | Site demand modeled like other loads (constant impedance by default); demand comes back from backup as one step after the delay you give | Ride-through behavior inside the site (UPS controls, staged reconnection, ramping back) is not simulated; one step is the fastest, harshest return. |
+| Dashboard editor | Screens 1 to 3 only, flat pre-fault voltage, networks up to 300 buses | Screen 4 and the power-flow values of Screen 1 need a rerun with the edited sites file. |
 | 4. Load-loss dynamics | Only models ANDES supports; generators without a dynamic model are held at fixed output (reported) | Frequency response may be optimistic or pessimistic depending on what is missing. |
 | 4. Load-loss dynamics | Built-in IEEE 39-bus dynamic case has its own load and dispatch | Use it to learn the tool, not to compare numbers with Screens 1–3 exactly. |
 | Not screened | Oscillations from fluctuating computing load, harmonics, sub-synchronous interaction, protection coordination, thermal limits | Outside the scope of this tool. |
@@ -36,8 +37,7 @@ Escalate a case when **any** of these is true:
    Next step: dynamic stability study on the full interconnection model with the real
    frequency-response data, and a review of the sites' ride-through requirements.
 2. **A site is close to its threshold.** Retained voltage within about 0.1 pu above the
-   site's threshold (amber in the dashboard), for a site whose ride-through time is
-   shorter than the clearing time. The classical dip can deepen during the fault.
+   site's threshold (amber in the dashboard: a dip 0.1 pu deeper would trip it). The classical dip can deepen during the fault.
    Next step: time-domain or EMT simulation of those faults with the site's actual
    ride-through settings.
 3. **Screen 1 flags a site.** The post-trip voltage change exceeds your "flag" limit.
@@ -54,6 +54,11 @@ Escalate a case when **any** of these is true:
 6. **Fast clearing is what saves a site.** If a site rides through only because the
    assumed clearing time is shorter than its ride-through time, confirm the actual
    clearing times, including backup and breaker-failure clearing, at the nearby buses.
+
+7. **Demand coming back causes a large dip.** With `return_delay_s` set, the frequency falls
+   below nominal or the voltage drop on return exceeds your limits.
+   Next step: coordinate the sites' reconnection (staggered or ramped return) and study it
+   with the sites' actual controls.
 
 ## What a clean result means
 

@@ -18,9 +18,12 @@ Screen 1, for each site:
     flag           'flag' / 'watch' / 'ok' by comparing the larger of the post-trip
                    voltage changes with the user's limits
 
-Screen 2, for each pair (site k, fault bus f): retained voltage at k during a
-three-phase bolted fault at f (see zbus.py). The site trips when
-    retained voltage < ride_through_v_pu  AND  clearing time > ride_through_t_s.
+Screen 2, for each pair (site k, fault f): retained voltage at k during a
+three-phase bolted fault at f (see zbus.py); f is a bus, or a point along a line.
+The site trips when
+    retained voltage < ride_through_v_pu  AND  clearing time > the time the site
+    rides through at that voltage (ride_through_t_s, or its ride-through curve;
+    see sites.py).
 """
 
 from __future__ import annotations
@@ -45,8 +48,13 @@ class Settings:
     fault_min_kv: float = 0.0          # fault only buses at or above this nominal voltage
     prefault: str = "flat"             # "flat" (1.0 pu) or "powerflow"
     loss_limit_mw: float | None = None  # optional: flag faults that trip more than this (user value)
+    line_points_pct: tuple = (50.0,)    # faults along every line at these % of its length; () = bus faults only
 
     def check(self) -> None:
+        if any(not 0 < p < 100 for p in self.line_points_pct):
+            raise InputError("--line-faults points must be between 0 and 100 (percent of the line length).")
+        if len(set(self.line_points_pct)) != len(self.line_points_pct):
+            raise InputError("--line-faults lists the same point twice.")
         if self.clearing_time_s <= 0:
             raise InputError("--clearing-time must be greater than 0 seconds.")
         if not 0 < self.dv_watch_pct <= self.dv_flag_pct:
@@ -87,6 +95,17 @@ class DipResult:
     site_ids: list[str]
     site_trip_mw: list[float]
     notes: list[str] = field(default_factory=list)
+    fault_info: list[dict] = field(default_factory=list)   # one per fault: kind 'bus' or 'line', and where
+
+    def describe(self, fault) -> str:
+        """'bus 16' or 'line 16-17 at 50%'."""
+        for f in self.fault_info:
+            if f["id"] == fault:
+                if f["kind"] == "line":
+                    c = f" circuit {f['circuit']}" if f.get("circuit", 1) > 1 else ""
+                    return f"line {f['from']}-{f['to']}{c} at {f['pct']:g}%"
+                return f"bus {f['bus']}"
+        return f"bus {fault}"
 
     def site_summary(self) -> list[dict]:
         out = []
@@ -106,10 +125,12 @@ class DipResult:
 
     def fault_summary(self) -> list[dict]:
         out = []
+        kinds = [f["kind"] for f in self.fault_info] or ["bus"] * len(self.fault_buses)
         for j, fb in enumerate(self.fault_buses):
             hit = np.flatnonzero(self.trips[:, j])
             out.append({
                 "fault_bus": fb,
+                "kind": kinds[j],
                 "kv": self.fault_kv[j],
                 "sites_tripped": [self.site_ids[i] for i in hit],
                 "mw_tripped": round(float(sum(self.site_trip_mw[i] for i in hit)), 3),
@@ -136,6 +157,7 @@ class ScreenResult:
             "screen2_fault_dip_exposure": {
                 "sites": self.dips.site_summary(),
                 "faults": self.dips.fault_summary(),
+                "fault_locations": self.dips.fault_info,
                 "retained_voltage_pu": {
                     "sites": self.dips.site_ids,
                     "fault_buses": self.dips.fault_buses,
@@ -250,7 +272,7 @@ def run_screens(model, sites: list[Site], settings: Settings | None = None) -> S
                       v_pre=pf.v_complex if settings.prefault == "powerflow" else None)
     notes += dips.notes
     notes.append(f"Ride-through check uses an assumed fault clearing time of {settings.clearing_time_s:g} s for every "
-                 "fault. Bus faults only; faults along lines are not screened in this release.")
+                 "fault." + ("" if settings.line_points_pct else " Bus faults only (--line-faults none)."))
     notes.append("Screen 2 uses the initial (sub-transient) voltage dip. During a longer fault the voltage can sag "
                  "further as machine fluxes decay (up to 0.08 pu in the IEEE 14-bus check), so treat sites within about 0.1 pu of their threshold as possibly exposed.")
     notes.append(f"Post-trip voltage-change limits: {settings.dv_watch_pct:g}% (watch) and {settings.dv_flag_pct:g}% "
@@ -281,27 +303,68 @@ def fault_dips(model, zm: ImpedanceModel, sites, site_bus, rows_z, settings: Set
         raise InputError("No fault buses left to screen (check --fault-min-kv).")
     fpos = np.array([zm.pos[b] for b in cols])
     zff = diag[fpos]
-    retained = np.empty((len(sites), len(cols)))
-    for i, b in enumerate(site_bus):
-        zkf = rows_z[b][fpos]
-        if v_pre is None:
-            v = 1.0 - zkf / zff
-        else:
-            vk0 = v_pre[b]
-            vf0 = np.array([v_pre[c] for c in cols])
-            v = vk0 - zkf / zff * vf0
-        retained[i] = np.abs(v)
+    labels = [model.bus_label(b) for b in cols]
+    kv = [float(net.bus.at[b, "vn_kv"]) for b in cols]
+    info = [{"id": lab, "kind": "bus", "bus": lab} for lab in labels]
+    # Z[k, f] for every site k (rows) and fault f (columns), and Z[f, f]
+    zkf = np.array([rows_z[b][fpos] for b in site_bus], dtype=complex).reshape(len(site_bus), len(cols))
+    vpre_site = np.array([v_pre[b] for b in site_bus]) if v_pre is not None else np.ones(len(site_bus))
+    vpre_f = [v_pre[c] for c in cols] if v_pre is not None else [1.0] * len(cols)
+
+    lines = _line_faults(model, zm, settings)
+    if lines:
+        z_ij = zm.entries([(zm.pos[f], zm.pos[t]) for _, f, t, _, _, _ in lines])
+        extra_z, extra_zff, extra_v = [], [], []
+        for (idx, f, t, zc, a, circuit) in lines:
+            i, j = zm.pos[f], zm.pos[t]
+            zmm = (1 - a) ** 2 * diag[i] + a ** 2 * diag[j] + 2 * a * (1 - a) * z_ij[(i, j)] + a * (1 - a) * zc
+            extra_zff.append(zmm)
+            extra_z.append([(1 - a) * rows_z[b][i] + a * rows_z[b][j] for b in site_bus])
+            extra_v.append((1 - a) * v_pre[f] + a * v_pre[t] if v_pre is not None else 1.0)
+            fl, tl = model.bus_label(f), model.bus_label(t)
+            pct = round(a * 100, 3)
+            lab = f"{fl}-{tl}" + (f"#{circuit}" if circuit > 1 else "") + f"@{pct:g}%"
+            labels.append(lab)
+            kv.append(float(net.bus.at[f, "vn_kv"]))
+            info.append({"id": lab, "kind": "line", "from": fl, "to": tl, "pct": pct, "circuit": circuit,
+                         "line": idx})
+        zkf = np.hstack([zkf, np.array(extra_z, dtype=complex).T.reshape(len(site_bus), len(lines))])
+        zff = np.concatenate([zff, np.array(extra_zff)])
+        vpre_f = list(vpre_f) + extra_v
+    vpre_f = np.array(vpre_f, dtype=complex)
+    retained = np.abs(vpre_site[:, None] - zkf / zff[None, :] * vpre_f[None, :])
     retained = np.clip(retained, 0.0, None)
-    v_thr = np.array([s.ride_through_v_pu for s in sites])[:, None]
-    t_thr = np.array([s.ride_through_t_s for s in sites])[:, None]
-    trips = (retained < v_thr) & (settings.clearing_time_s > t_thr)
-    notes = [f"Screen 2 faulted {len(cols)} bus(es) with a {'flat 1.0 pu' if v_pre is None else 'power-flow'} "
-             "pre-fault voltage."]
+    trips = np.array([[s.trips(float(v), settings.clearing_time_s) for v in retained[i]]
+                      for i, s in enumerate(sites)], dtype=bool).reshape(retained.shape)
+    notes = [f"Screen 2 faulted {len(cols)} bus(es)"
+             + (f" and {len(lines)} point(s) along lines ({', '.join(f'{p:g}%' for p in settings.line_points_pct)} "
+                "of each line's length)" if lines else "")
+             + f" with a {'flat 1.0 pu' if v_pre is None else 'power-flow'} pre-fault voltage."]
+    if lines and v_pre is not None:
+        notes.append("With --prefault powerflow, the pre-fault voltage at a point along a line is interpolated "
+                     "between the line's end voltages.")
+    if any(s.curve for s in sites):
+        notes.append("Sites with a ride-through curve are checked against it (step curve, no interpolation "
+                     "between points).")
     return DipResult(
-        fault_buses=[model.bus_label(b) for b in cols],
-        fault_kv=[float(net.bus.at[b, "vn_kv"]) for b in cols],
-        retained=retained, trips=trips, site_ids=[s.site_id for s in sites],
-        site_trip_mw=[s.trip_mw for s in sites], notes=notes)
+        fault_buses=labels, fault_kv=kv, retained=retained, trips=trips, site_ids=[s.site_id for s in sites],
+        site_trip_mw=[s.trip_mw for s in sites], notes=notes, fault_info=info)
+
+
+def _line_faults(model, zm: ImpedanceModel, settings: Settings) -> list:
+    """(line index, from bus, to bus, z of one circuit, fraction, circuit number) per fault point."""
+    if not settings.line_points_pct:
+        return []
+    net = model.net
+    out, count = [], {}
+    for idx, f, t, zc, _par in sorted(zm.lines, key=lambda li: li[0]):
+        if float(net.bus.at[f, "vn_kv"]) < settings.fault_min_kv:
+            continue
+        key = (min(f, t), max(f, t))
+        count[key] = count.get(key, 0) + 1
+        for p in sorted(settings.line_points_pct):
+            out.append((idx, f, t, zc, p / 100.0, count[key]))
+    return out
 
 
 class _PowerFlow:
@@ -406,17 +469,21 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
     else:
         key = _bus_key(fault_bus)
         if key not in d.fault_buses:
-            raise InputError(f"--dyn-fault-bus {fault_bus} is not one of the screened fault buses.")
+            raise InputError(f"--dyn-fault-bus {fault_bus} is not one of the screened faults (a bus number, or a "
+                             "line fault as listed, for example 16-17@50%).")
         buses = [key]
     pf_v = result.pf_voltages if model.import_report is not None else None
+    info = {f["id"]: f for f in d.fault_info}
     for fb in buses:
         j = d.fault_buses.index(fb)
         trip_ids = [d.site_ids[i] for i in np.flatnonzero(d.trips[:, j])]
         if dyn_settings.mode == "trip" and not trip_ids:
-            result.dynamic_skipped = f"No site trips for a fault at bus {fb}; nothing to disconnect in 'trip' mode."
+            result.dynamic_skipped = f"No site trips for a fault at {d.describe(fb)}; nothing to disconnect in 'trip' mode."
             continue
+        loc = info.get(fb, {"kind": "bus", "bus": fb})
         ev = simulate_load_loss(model, sites, trip_ids, fb, result.settings.clearing_time_s, dyn_settings,
-                                pf_voltages=pf_v)
+                                pf_voltages=pf_v, fault_line=loc if loc["kind"] == "line" else None,
+                                fault_label=d.describe(fb))
         ev.notes.append(
             "Screen 4: frequency is the center-of-inertia frequency of the synchronous machines. Hand estimates "
             "assume constant-power loads and no damping; with constant-impedance loads the simulated rise is "

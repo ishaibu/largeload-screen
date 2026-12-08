@@ -108,9 +108,9 @@ def summary_text(result: ScreenResult) -> str:
     if c is not None:
         lines += ["", "Screen 3 - common-mode trip"]
         if c.worst_fault_bus is None:
-            lines.append("No bus fault trips any site.")
+            lines.append("No fault trips any site.")
         else:
-            lines.append(f"Worst single bus fault: bus {c.worst_fault_bus} trips {c.worst_mw:.0f} MW "
+            lines.append(f"Worst single fault: {result.dips.describe(c.worst_fault_bus)} trips {c.worst_mw:.0f} MW "
                          f"({', '.join(c.worst_sites)}) of {c.total_site_mw:.0f} MW screened")
             lines.append(f"Faults that trip any site: {c.faults_tripping_any}; "
                          f"that trip two or more sites: {c.faults_tripping_multiple_sites}")
@@ -119,15 +119,16 @@ def summary_text(result: ScreenResult) -> str:
             lines.append(f"Distinct trip sets: {len(c.trip_sets)}")
             for k, t in enumerate(c.trip_sets[:5], start=1):
                 lines.append(f"  Set {k}: {t['mw_tripped']:.0f} MW ({', '.join(t['sites_tripped'])}), "
-                             f"{t['n_faults']} fault(s), worst at bus {t['worst_fault_bus']}")
+                             f"{t['n_faults']} fault(s), worst at {result.dips.describe(t['worst_fault_bus'])}")
             if len(c.trip_sets) > 5:
                 lines.append(f"  ... {len(c.trip_sets) - 5} more in the CSV and JSON output")
     lines += ["", "Screen 4 - load-loss dynamics"]
     if not result.dynamics:
         lines.append(f"Not run. {result.dynamic_skipped}".rstrip())
     for k, d in enumerate(result.dynamics, start=1):
-        event = (f"fault at bus {d.fault_bus}, cleared in {d.clearing_time_s:g} s, " if d.mode == "fault"
-                 else f"no fault simulated (sites that trip for bus {d.fault_bus}), ")
+        where = d.fault_label or f"bus {d.fault_bus}"
+        event = (f"fault at {where}, cleared in {d.clearing_time_s:g} s, " if d.mode == "fault"
+                 else f"no fault simulated (sites that trip for a fault at {where}), ")
         lines.append(f"Event {k}: {event}{d.mw_tripped:.0f} MW tripped ({', '.join(d.sites_tripped) or 'none'}); "
                      f"loads {d.load_model}")
         if not d.completed:
@@ -136,6 +137,11 @@ def summary_text(result: ScreenResult) -> str:
                      f"(hand estimate {_f(d.f0_hz + d.df_end_hand_hz, 3)} Hz, constant-power basis)")
         lines.append(f"  Largest RoCoF {_f(d.rocof_max_hz_s, 3)} Hz/s (hand estimate of initial RoCoF "
                      f"{_f(d.rocof_hand_hz_s, 3)} Hz/s)")
+        if d.returns:
+            when = ", ".join(f"{sid} at {t:g} s" for sid, t, _ in d.returns)
+            lines.append(f"  Demand back from backup: {d.mw_returned:.0f} MW ({when}); lowest frequency after it "
+                         f"{_f(d.f_min_after_return_hz, 3)} Hz, largest voltage drop {_f(d.v_drop_on_return_pu, 3)} pu "
+                         f"(bus {d.v_drop_on_return_bus})")
         lines.append(f"  Highest bus voltage after clearing {_f(d.v_max_post_pu, 3)} pu (bus {d.v_max_post_bus}); "
                      f"at the end {_f(d.v_end_max_pu, 3)} pu (bus {d.v_end_max_bus})")
     return "\n".join(lines)

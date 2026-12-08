@@ -5,6 +5,7 @@ import re
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from largeload_screen.cli import main
@@ -78,7 +79,7 @@ def test_footer_follows_suite_rule(ieee39):
     model, sites, res = ieee39
     html = render_dashboard(dashboard_data(model, sites, res))
     line = (f"Screening only \u00b7 LargeLoad-Screen v{__version__} \u00b7 Developed by Shaibu Ibrahim, P.E. "
-            "\u00b7 Cite: see the repository's CITATION.cff \u00b7 GPL-3.0-or-later")
+            "\u00b7 Cite: doi:10.5281/zenodo.24873744 \u00b7 GPL-3.0-or-later")
     assert f'<footer class="foot">{line.replace(chr(39), "&#x27;")}</footer>' in html
 
 
@@ -209,3 +210,115 @@ def test_responsive_layout(tmp_path, ieee39, width, height):
         assert pg.locator("#s3sets tbody tr").count() == 4
         b.close()
     assert errors == []
+
+
+EDITOR_JS = """(sites)=>{var r=LLS.recompute(sites);return {ret:r._ret,trips:r.s2.trips,s1:r.s1,s3:r.s3};}"""
+
+
+def _page_sites(sites):
+    from largeload_screen.dashboard import _site
+    return [_site(s) for s in sites]
+
+
+def test_editor_matches_python_for_edited_sites(tmp_path, ieee39):
+    """The page's Screens 1-3 for edited sites equal a Python run with those sites."""
+    pw = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("no Chrome or Chromium found")
+    from largeload_screen.screens import run_screens
+    from largeload_screen.sites import read_curves, read_sites
+    model, sites, res = ieee39
+    page_file = tmp_path / "d.html"
+    page_file.write_text(render_dashboard(dashboard_data(model, sites, res)), encoding="utf-8")
+    # edited: DC-D moved to bus 26, a new 150 MW leading site at bus 3 with a curve, DC-C 60 % trip
+    p = tmp_path / "s.csv"
+    p.write_text("site_id,bus,p_mw,power_factor,pf_type,ride_through_v_pu,ride_through_t_s,trip_fraction\n"
+                 "DC-A,16,300,0.98,lagging,0.70,0,1\nDC-B,21,250,0.98,lagging,0.60,0.05,1\n"
+                 "DC-C,24,200,0.99,lagging,0.80,0,0.6\nDC-D,26,250,0.98,lagging,0.50,0.20,1\n"
+                 "NEW,3,150,0.97,leading,0.75,0,1\n")
+    c = tmp_path / "c.csv"
+    c.write_text("site_id,v_pu,t_s\nNEW,0.2,0.0\nNEW,0.5,0.15\n")
+    edited = read_curves(c, read_sites(p))
+    ref = run_screens(model, edited)
+    with pw.sync_playwright() as pwr:
+        b = pwr.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        pg = b.new_page()
+        pg.goto(page_file.as_uri())
+        out = pg.evaluate(EDITOR_JS, _page_sites(edited))
+        b.close()
+    assert np.allclose(np.array(out["ret"]), ref.dips.retained, atol=1e-5)
+    assert (np.array(out["trips"], dtype=bool) == ref.dips.trips).all()
+    for got, want in zip(out["s1"], ref.strength):
+        assert got["scmva"] == pytest.approx(want.scmva, abs=0.11)
+        assert got["x_over_r"] == pytest.approx(want.x_over_r, abs=0.011)
+        assert got["dv_inst_pct"] == pytest.approx(want.dv_inst_pct, abs=0.011)
+        assert got["flag"] == "rerun" and got["dv_trip_max_pct"] is None
+    s3, want = out["s3"], ref.common
+    assert s3["worst_fault_bus"] == want.worst_fault_bus and s3["worst_mw"] == pytest.approx(want.worst_mw)
+    assert s3["faults_tripping_any"] == want.faults_tripping_any
+    assert s3["faults_tripping_multiple_sites"] == want.faults_tripping_multiple_sites
+    assert s3["co_trip"] == want.co_trip
+    assert [(t["sites_tripped"], t["n_faults"], t["worst_fault_bus"]) for t in s3["trip_sets"]] == \
+        [(t["sites_tripped"], t["n_faults"], t["worst_fault_bus"]) for t in want.trip_sets]
+
+
+def test_editor_ui(tmp_path, ieee39):
+    pw = pytest.importorskip("playwright.sync_api")
+    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    if not chrome:
+        pytest.skip("no Chrome or Chromium found")
+    model, sites, res = ieee39
+    page_file = tmp_path / "d.html"
+    page_file.write_text(render_dashboard(dashboard_data(model, sites, res)), encoding="utf-8")
+    errors = []
+    with pw.sync_playwright() as pwr:
+        b = pwr.chromium.launch(executable_path=chrome, args=["--no-sandbox"])
+        pg = b.new_page(viewport={"width": 1280, "height": 900})
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(page_file.as_uri())
+        assert not pg.locator("#edban").is_visible()
+        box = pg.locator('#ed-tab input[data-i="3"][data-f="bus"]')
+        box.fill("26")
+        box.dispatch_event("change")
+        st = pg.evaluate("LLS.state()")
+        assert st["edited"] and st["sites"][3]["bus"] == "26"
+        assert pg.locator("#edban").is_visible() and "edited_sites.csv" in pg.inner_text("#edban")
+        bad = pg.locator('#ed-tab input[data-i="0"][data-f="p_mw"]')
+        bad.fill("-5")
+        bad.dispatch_event("change")
+        assert "greater than 0" in pg.inner_text("#ed-msg")
+        assert pg.evaluate("LLS.state().sites[0].p_mw") == 300           # not applied
+        pg.click("#ed-add")
+        assert len(pg.evaluate("LLS.state().sites")) == 5
+        pg.click("#ed-reset")
+        assert not pg.evaluate("LLS.state().edited") and not pg.locator("#edban").is_visible()
+        b.close()
+    assert errors == []
+
+
+def test_dashboard_data_for_v02_features(ieee39):
+    model, sites, res = ieee39
+    d = dashboard_data(model, sites, res)
+    lines = [f for f in d["s2"]["info"] if f["kind"] == "line"]
+    assert len(lines) == 35 and all({"fi", "ti", "pct"} <= set(f) for f in lines)
+    assert d["ed"]["n"] == 39 and len(d["ed"]["cols"]) == len(d["s2"]["fault_buses"])
+    assert {"curve", "ret", "rfrac", "pf", "lead"} <= set(d["sites"][0])
+    off = dashboard_data(model, sites, run_screens(model, sites, Settings(prefault="powerflow")))
+    assert "flat" in off["ed"]["off"]
+
+
+def test_cli_return_curves_and_open_option(tmp_path, monkeypatch):
+    data = Path(__file__).parents[1] / "src" / "largeload_screen" / "data"
+    opened = []
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    out = tmp_path / "d.html"
+    assert main(["run", "ieee39", "--sites", str(data / "ieee39_sites_return_example.csv"), "--ride-through",
+                 str(data / "ieee39_curves_example.csv"), "--dyn-events", "1", "--dyn-time", "8",
+                 "--dashboard", str(out), "--open"]) == 0
+    assert opened and opened[0].startswith("file:")
+    d = _embedded(out.read_text(encoding="utf-8"))
+    r = d["s4"][0]["r"]
+    assert r["mw_returned"] > 0 and r["returns"] and r["f_min_after_return_hz"] is not None
+    assert any(s["curve"] for s in d["sites"])
+    assert main(["run", "ieee39", "--sites", str(data / "ieee39_sites_example.csv"), "--open"]) == 2

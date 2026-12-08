@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (2026-12-08)
+
+- Full ride-through curves: an optional CSV of `site_id, v_pu, t_s` points (`--ride-through`),
+  read as a conservative step curve; `template --curves` writes a template; the dashboard draws
+  every site's curve with the selected fault's dips on it.
+- Faults along lines (Screens 2 and 3): at 50% of every line by default (`--line-faults`, for
+  example `25,50,75`, or `none`), with the exact closed form for the classical model; shown on
+  the map as small markers on the lines. Screen 4 simulates a line fault at a temporary bus that
+  splits the line (`--dyn-fault-bus 16-17@50%`).
+- Load return from backup (Screen 4): new sites columns `return_delay_s` and `return_fraction`
+  (default: no return, so results match 0.1.0); the frequency dip and the largest voltage drop
+  when the demand comes back are reported, and the playback shows the sites reconnecting.
+- Site editor in the dashboard: change, add or remove sites, or add one at a selected bus;
+  Screens 1 to 3 are recomputed in the page (networks up to 300 buses); the edited sites file
+  and the rerun command are a click away.
+- `--open` opens the dashboard after the run.
+- The dashboard footer cites the Zenodo DOI (10.5281/zenodo.24873744).
+- `example` also copies the curve and load-return examples.
+- Tests run on GitHub Actions (Windows and Linux, Python 3.11 to 3.13); a publish workflow
+  uploads to PyPI through Trusted Publishing when a release is published.
+- Python 3.11 or newer is required (ANDES 2.0).
+
 ## 0.1.0 (2026-12-05)
 
 First public release: four screens, PSS/E import and an interactive dashboard.

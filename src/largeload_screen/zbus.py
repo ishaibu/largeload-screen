@@ -21,6 +21,15 @@ Method, common U.S. planning practice for screening:
 A three-phase bolted fault at bus f changes the voltage at bus k by
     ΔV_k = -Z[k, f] / Z[f, f] × V_f(pre-fault)
 so with a flat start the retained voltage is |1 - Z[k, f] / Z[f, f]|.
+
+A fault at a point m along a line i-j (series impedance z of that circuit, at a
+fraction a of its length from i) is a new node splitting z into a·z and (1-a)·z.
+Without rebuilding the matrix (for example Anderson, Analysis of Faulted Power
+Systems, Section 3.8):
+    Z[k, m] = (1 - a) Z[k, i] + a Z[k, j]
+    Z[m, m] = (1 - a)² Z[i, i] + a² Z[j, j] + 2a(1 - a) Z[i, j] + a(1 - a) z
+Both are exact for the classical model (line charging is ignored). The tests check
+them against a network with the point added as a real bus.
 """
 
 from __future__ import annotations
@@ -48,6 +57,7 @@ class ImpedanceModel:
     pos: dict[int, int]                 # pandapower bus index -> matrix position
     isolated: list[int]
     notes: list[str]
+    lines: list = field(default_factory=list)   # (line index, from bus, to bus, z of one circuit pu, parallel)
     _lu: object = field(repr=False, default=None)
     _lu_t: object = field(repr=False, default=None)
     _diag: np.ndarray | None = field(repr=False, default=None)
@@ -73,6 +83,23 @@ class ImpedanceModel:
             self._diag = d
         return self._diag
 
+    def entries(self, pairs: list[tuple[int, int]]) -> dict[tuple[int, int], complex]:
+        """Z[i, j] for matrix positions (i, j), solving one column per distinct j."""
+        out: dict[tuple[int, int], complex] = {}
+        by_col: dict[int, list[int]] = {}
+        for i, j in pairs:
+            by_col.setdefault(j, []).append(i)
+        cols = sorted(by_col)
+        for start in range(0, len(cols), _BLOCK):
+            block = cols[start:start + _BLOCK]
+            rhs = np.zeros((self.n, len(block)), dtype=complex)
+            rhs[block, np.arange(len(block))] = 1.0
+            sol = self._lu.solve(rhs)
+            for c, j in enumerate(block):
+                for i in by_col[j]:
+                    out[(i, j)] = complex(sol[i, c])
+        return out
+
     def zkk(self, bus: int) -> complex:
         return complex(self.row(bus)[self._p(bus)])
 
@@ -92,6 +119,7 @@ def build_model(net) -> ImpedanceModel:
     open_lines, open_trafos = _open_branch_switches(net)
 
     branches: list[tuple[int, int, complex, str]] = []
+    line_info: list = []
     n_base = n_ratio = 0
     for idx, ln in net.line.iterrows():
         if not ln["in_service"] or idx in open_lines:
@@ -101,6 +129,7 @@ def build_model(net) -> ImpedanceModel:
         par = float(ln.get("parallel", 1) or 1)
         z_ohm = complex(ln["r_ohm_per_km"], ln["x_ohm_per_km"]) * ln["length_km"] / par
         branches.append((f, t, z_ohm * S_BASE_MVA / vn**2, f"line {idx}"))
+        line_info.append((int(idx), f, t, z_ohm * par * S_BASE_MVA / vn**2, par))
     for idx, tr in net.trafo.iterrows():
         if not tr["in_service"] or idx in open_trafos:
             continue
@@ -217,7 +246,8 @@ def build_model(net) -> ImpedanceModel:
     merged = sum(1 for b in live if groups.get(b, b) != b)
     if merged:
         notes.append(f"{merged} bus(es) joined to a neighbor by a closed bus-tie switch are treated as one node.")
-    return ImpedanceModel(n=n, pos=pos, isolated=isolated, notes=notes, _lu=lu, _lu_t=lu_t)
+    lines = [li for li in line_info if li[1] in pos and li[2] in pos and pos[li[1]] != pos[li[2]] and abs(li[3]) > 0]
+    return ImpedanceModel(n=n, pos=pos, isolated=isolated, notes=notes, lines=lines, _lu=lu, _lu_t=lu_t)
 
 
 def _merge_groups(net) -> dict[int, int]:

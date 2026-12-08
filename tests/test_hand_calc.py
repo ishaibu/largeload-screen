@@ -10,6 +10,12 @@ so Z-bus = j × that matrix. Then:
     S_sc(A) = 100 / 0.075 = 1333.3 MVA,  S_sc(B) = 100 / 0.1 = 1000 MVA
     Fault at B: V_A = 1 - 0.05 / 0.1 = 0.5 pu
     Fault at A: V_B = 1 - 0.05 / 0.075 = 0.3333 pu, V_C = 1 - 0.025 / 0.075 = 0.6667 pu
+
+Fault at the middle m of line A-B (z = j0.1, a = 0.5):
+    Z_mm = 0.25 × 0.075 + 0.25 × 0.1 + 2 × 0.25 × 0.05 + 0.25 × 0.1 = 0.09375
+    Z_Am = 0.5 × 0.075 + 0.5 × 0.05 = 0.0625   ->  V_A = 1 - 0.0625 / 0.09375 = 0.3333 pu
+    Z_Bm = 0.5 × 0.05 + 0.5 × 0.1   = 0.075    ->  V_B = 1 - 0.075 / 0.09375  = 0.2 pu
+Check by hand with m as a real bus: A -(j0.05)- m -(j0.05)- B, the same result.
 """
 
 import math
@@ -55,7 +61,7 @@ def site(bus, p=100.0, q=0.0, v=0.6, t=0.0, frac=1.0, sid="S"):
 def test_screen1_and_screen2_hand_values():
     model = NetworkModel(three_bus(), "three-bus")
     sites = [site(1, sid="SA", v=0.6), site(2, q=50.0, sid="SB", v=0.4)]
-    res = run_screens(model, sites, Settings(clearing_time_s=0.1))
+    res = run_screens(model, sites, Settings(clearing_time_s=0.1, line_points_pct=()))
     sa, sb = res.strength
     assert sa.scmva == pytest.approx(1333.3, abs=0.05)
     assert sb.scmva == pytest.approx(1000.0, abs=0.05)
@@ -81,10 +87,21 @@ def test_screen1_and_screen2_hand_values():
 
 def test_ride_through_time_prevents_trip():
     model = NetworkModel(three_bus(), "three-bus")
-    res = run_screens(model, [site(1, v=0.6, t=0.15)], Settings(clearing_time_s=0.1))
+    res = run_screens(model, [site(1, v=0.6, t=0.15)], Settings(clearing_time_s=0.1, line_points_pct=()))
     assert not res.dips.trips.any()
-    res = run_screens(model, [site(1, v=0.6, t=0.05)], Settings(clearing_time_s=0.1))
+    res = run_screens(model, [site(1, v=0.6, t=0.05)], Settings(clearing_time_s=0.1, line_points_pct=()))
     assert res.dips.trips.sum() == 2
+
+
+def test_line_fault_hand_values():
+    model = NetworkModel(three_bus(), "three-bus")
+    res = run_screens(model, [site(1, sid="SA"), site(2, sid="SB")], Settings())
+    d = res.dips
+    j = d.fault_buses.index("1-2@50%")
+    assert d.retained[0, j] == pytest.approx(1 / 3)
+    assert d.retained[1, j] == pytest.approx(0.2)
+    assert d.fault_buses == [1, 2, 3, "1-2@50%", "2-3@50%"]
+    assert d.describe("2-3@50%") == "line 2-3 at 50%" and d.describe(2) == "bus 2"
 
 
 def test_radial_network_beyond_fault_is_zero():

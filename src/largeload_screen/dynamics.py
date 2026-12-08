@@ -3,7 +3,8 @@
 The disturbance is the worst common-mode event from Screen 3 (or a fault bus
 the user picks):
 
-    mode "fault" (default): a three-phase bolted fault at the fault bus at t = 1 s,
+    mode "fault" (default): a three-phase bolted fault at the fault bus (or at a point
+        along a line, added to the ANDES case as a temporary bus that splits the line) at t = 1 s,
         cleared after the clearing time with no change of topology; the sites that
         Screen 2 says trip for that fault are disconnected at the fault instant
         (UPS transfer to backup is fast compared with fault clearing).
@@ -98,6 +99,12 @@ class DynResult:
     rocof_hand_hz_s: float = math.nan
     df_end_hand_hz: float = math.nan
     pf_max_dv_vs_screen1_pu: float | None = None
+    fault_label: str = ""             # 'bus 16' or 'line 16-17 at 50%'
+    mw_returned: float = 0.0          # demand that comes back from backup during the run
+    returns: list = field(default_factory=list)   # [(site_id, t_s, MW)] reconnections
+    f_min_after_return_hz: float = math.nan
+    v_drop_on_return_pu: float = math.nan     # largest bus-voltage drop when the demand comes back
+    v_drop_on_return_bus: object = None
     notes: list[str] = field(default_factory=list)
     series: dict = field(default_factory=dict, repr=False)
 
@@ -140,7 +147,8 @@ def unavailable_reason(model) -> str:
 
 
 def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_time_s: float,
-                       settings: DynSettings, pf_voltages: dict | None = None) -> DynResult:
+                       settings: DynSettings, pf_voltages: dict | None = None, fault_line: dict | None = None,
+                       fault_label: str = "") -> DynResult:
     """Run one Screen 4 simulation. `trip_ids` are the site_ids that trip."""
     settings.check()
     src = dynamic_source(model)
@@ -187,29 +195,49 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     bus_ids = set(ss.Bus.idx.v)
     vn = dict(zip(ss.Bus.idx.v, ss.Bus.Vn.v))
     trip_set = set(trip_ids)
+    temp_bus = None
+    returns = []                              # (site_id, load idx, time back, MW)
     trip_loads, site_load_ids = [], {}
     for s in sites:
         b = _bus_key(s.bus)
         if b not in bus_ids:
             raise InputError(f"Site {s.site_id}: bus {s.bus} is not in the dynamic case.")
         frac = s.trip_fraction if s.site_id in trip_set else 0.0
-        parts = [("T", frac), ("R", 1.0 - frac)]
+        back = s.return_fraction if (s.site_id in trip_set and s.return_delay_s is not None) else 0.0
+        # T: trips and stays off; TB: trips and comes back from backup; R: stays connected
+        parts = [("T", frac * (1.0 - back)), ("TB", frac * back), ("R", 1.0 - frac)]
         site_load_ids[s.site_id] = []
         for tag, share in parts:
-            if share <= 0:
+            if share <= 1e-12:
                 continue
             idx = f"LLS_{s.site_id}_{tag}"
             ss.add("PQ", dict(idx=idx, name=idx, bus=b, Vn=vn[b], p0=s.p_mw * share / ss.config.mva,
                               q0=s.q_mvar * share / ss.config.mva))
             site_load_ids[s.site_id].append(idx)
-            if tag == "T":
+            if tag in ("T", "TB"):
                 trip_loads.append(idx)
+            if tag == "TB":
+                returns.append((s.site_id, idx, T_EVENT + s.return_delay_s, s.p_mw * share))
     for idx in trip_loads:
         ss.add("Toggle", dict(idx=f"TRIP_{idx}", model="PQ", dev=idx, t=T_EVENT))
+    for sid, idx, t_back, _mw in returns:
+        ss.add("Toggle", dict(idx=f"BACK_{idx}", model="PQ", dev=idx, t=t_back))
+    t_end = settings.t_end_s
+    if returns:
+        last = max(r[2] for r in returns)
+        if last + 2 * SETTLE_WINDOW_S + 1.0 > t_end:
+            t_end = min(300.0, math.ceil(last + 2 * SETTLE_WINDOW_S + 6.0))
+            notes.append(f"The simulated time was extended to {t_end:g} s so the system settles after the "
+                         "demand comes back.")
     if settings.mode == "fault":
-        fb = _bus_key(fault_bus)
-        if fb not in bus_ids:
-            raise InputError(f"Fault bus {fault_bus} is not in the dynamic case.")
+        if fault_line is not None:
+            fb = temp_bus = _split_line(ss, fault_line, vn)
+            notes.append(f"The fault at {fault_label} was simulated at a temporary bus that splits the line "
+                         "(series impedance and charging divided in proportion).")
+        else:
+            fb = _bus_key(fault_bus)
+            if fb not in bus_ids:
+                raise InputError(f"Fault bus {fault_bus} is not in the dynamic case.")
         ss.add("Fault", dict(idx="LLS_FAULT", bus=fb, tf=T_EVENT, tc=T_EVENT + clearing_time_s,
                              xf=FAULT_X_PU, rf=0.0))
 
@@ -245,7 +273,7 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
                  if _bus_key(b) in bus_ids]
         pf_dv = float(max(diffs)) if diffs else None
 
-    ss.TDS.config.tf = settings.t_end_s
+    ss.TDS.config.tf = t_end
     ss.TDS.config.no_tqdm = 1
     with _quiet():
         try:
@@ -254,12 +282,16 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
             return DynResult(False, f"The simulation stopped with an error: {err}", settings.mode,
                              settings.load_model, fault_bus,
                              clearing_time_s if settings.mode == "fault" else None, sorted(trip_set),
-                             round(mw_tripped, 3), f0, notes=notes)
+                             round(mw_tripped, 3), f0, fault_label=fault_label, notes=notes)
     # governor set points (tm0) are known only after the dynamic initialization
     govs, gov_missing = _governor_response(ss)
     dp_pu = mw_tripped / ss.config.mva
+    mw_back = float(sum(r[3] for r in returns))
     rocof_hand = dp_pu * f0 / m_all.sum()
-    df_hand = settled_df_pu(dp_pu, govs) * f0
+    df_hand = settled_df_pu(max(mw_tripped - mw_back, 0.0) / ss.config.mva, govs) * f0
+    if returns:
+        notes.append(f"{mw_back:.0f} MW of the tripped demand comes back from backup (as a step, the fastest "
+                     "case). The settled-frequency hand estimate counts only the demand that stays off.")
     if govs and not math.isfinite(df_hand):
         notes.append("The governors' downward range is smaller than the MW lost, so the hand estimate of the "
                      "settled frequency is not available.")
@@ -269,7 +301,7 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
 
     t = np.asarray(ss.dae.ts.t)
     init_ok = getattr(ss.TDS, "test_ok", None) is not False
-    reached_end = len(t) > 0 and t[-1] >= settings.t_end_s - 1e-6
+    reached_end = len(t) > 0 and t[-1] >= t_end - 1e-6
     completed = bool(init_ok and reached_end and ss.exit_code == 0)
     if not init_ok:
         message = ("The dynamic model did not initialize cleanly at the starting operating point (for example an "
@@ -286,7 +318,8 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
                     fault_bus,
                     clearing_time_s if settings.mode == "fault" else None, sorted(trip_set),
                     round(mw_tripped, 3), f0, rocof_hand_hz_s=rocof_hand, df_end_hand_hz=df_hand,
-                    pf_max_dv_vs_screen1_pu=pf_dv, notes=notes)
+                    pf_max_dv_vs_screen1_pu=pf_dv, fault_label=fault_label, notes=notes,
+                    mw_returned=round(mw_back, 3), returns=[(r[0], round(r[2], 4), round(r[3], 3)) for r in returns])
     if len(t) < 3:
         return res
 
@@ -295,6 +328,9 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     f_coi = f0 * (omega * m_all).sum(axis=1) / m_all.sum()
     v = ss.dae.ts.y[:, ss.Bus.v.a]
     buses = list(ss.Bus.idx.v)
+    if temp_bus is not None:             # leave the temporary line-fault bus out of the results
+        keep = [k for k, b in enumerate(buses) if b != temp_bus]
+        v, buses = v[:, keep], [buses[k] for k in keep]
 
     after = t >= T_EVENT
     res.f_max_hz = float(f_coi[after].max())
@@ -312,6 +348,15 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     if completed:
         j = int(np.argmax(v[-1]))
         res.v_end_max_pu, res.v_end_max_bus = float(v[-1, j]), buses[j]
+    if returns:
+        t_back = min(r[2] for r in returns)
+        after_back = t >= t_back
+        if after_back.any() and (~after_back).any():
+            res.f_min_after_return_hz = float(f_coi[after_back].min())
+            v_before = v[np.flatnonzero(~after_back)[-1]]
+            drop = v_before - v[after_back].min(axis=0)
+            j = int(np.argmax(drop))
+            res.v_drop_on_return_pu, res.v_drop_on_return_bus = float(drop[j]), buses[j]
     live = np.concatenate([np.asarray(g.u.v) > 0 for g in sync])
     res.angle_spread_max_deg = float(np.degrees(np.ptp(delta[:, live], axis=1).max()))
     site_buses = sorted({_bus_key(s.bus) for s in sites})
@@ -323,6 +368,46 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
         res.series["_bus_ids"] = list(buses)
         res.series["_v_all"] = v
     return res
+
+
+def _split_line(ss, loc: dict, vn: dict):
+    """Add a temporary bus at loc['pct'] % along the line loc['from'] - loc['to'] (circuit loc['circuit'])."""
+    f, t = _bus_key(loc["from"]), _bus_key(loc["to"])
+    ln = ss.Line
+    def is_trafo(i):
+        return (hasattr(ln, "trans") and ln.trans.v[i]) or abs(ln.tap.v[i] - 1.0) > 1e-9 or abs(ln.phi.v[i]) > 1e-9
+
+    cands = [i for i in range(ln.n) if {_bus_key(ln.bus1.v[i]), _bus_key(ln.bus2.v[i])} == {f, t}
+             and ln.u.v[i] > 0 and not is_trafo(i)]
+    k = int(loc.get("circuit", 1)) - 1
+    if k >= len(cands):
+        raise InputError(f"Line {loc['from']}-{loc['to']} (circuit {k + 1}) is not in the dynamic case.")
+    i = cands[k]
+    a = float(loc["pct"]) / 100.0
+    if _bus_key(ln.bus1.v[i]) != f:      # the dynamic case lists the line the other way round
+        a = 1.0 - a
+    b1, b2 = ln.bus1.v[i], ln.bus2.v[i]
+    bus = ss.Bus
+    ids = list(bus.idx.v)
+    mid = (max(ids) + 1) if all(isinstance(x, (int, np.integer)) for x in ids) else "LLS_MID"
+    j1 = list(bus.idx.v).index(b1)
+    ss.add("Bus", dict(idx=mid, name=mid, Vn=vn[_bus_key(b1)], v0=bus.v0.v[j1], a0=bus.a0.v[j1],
+                       area=bus.area.v[j1], zone=bus.zone.v[j1], owner=bus.owner.v[j1]))
+    base = {p: getattr(ln, p).v[i] for p in ("Sn", "fn", "Vn1", "Vn2", "r", "x", "b", "g", "b1", "g1", "b2", "g2")
+            if hasattr(ln, p)}
+    for tag, (x1, x2, share) in (("A", (b1, mid, a)), ("B", (mid, b2, 1.0 - a))):
+        seg = dict(base, idx=f"LLS_SEG{tag}", name=f"LLS_SEG{tag}", bus1=x1, bus2=x2)
+        for p in ("r", "x", "b", "g"):
+            if p in seg:
+                seg[p] = base[p] * share
+        # end shunts stay at the original ends
+        if tag == "A":
+            seg.update({p: 0.0 for p in ("b2", "g2") if p in seg})
+        else:
+            seg.update({p: 0.0 for p in ("b1", "g1") if p in seg})
+        ss.add("Line", seg)
+    ln.u.v[i] = 0
+    return mid
 
 
 def _rocof(t, f, window):

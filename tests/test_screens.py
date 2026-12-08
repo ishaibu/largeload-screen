@@ -131,9 +131,11 @@ def test_raw_network_end_to_end(tmp_path):
     raw = Path(__file__).parent / "data" / "ieee14.raw"
     p = tmp_path / "s.csv"
     p.write_text("site_id,bus,p_mw,ride_through_v_pu\nA,9,30,0.7\nB,14,20,0.8\n")
-    res = run_screens(load_network(str(raw)), read_sites(p))
+    model = load_network(str(raw))
+    res = run_screens(model, read_sites(p))
     assert all(r.scmva > 0 for r in res.strength)
-    assert res.dips.retained.shape == (2, 14)
+    n_lines = sum(1 for f in res.dips.fault_info if f["kind"] == "line")
+    assert res.dips.retained.shape == (2, 14 + n_lines) and n_lines == int(model.net.line.in_service.sum())
 
 
 def test_trip_sets_partition_the_faults(result):

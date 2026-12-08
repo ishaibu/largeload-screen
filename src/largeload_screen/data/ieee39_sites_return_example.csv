@@ -1,0 +1,5 @@
+site_id,bus,p_mw,power_factor,pf_type,ride_through_v_pu,ride_through_t_s,trip_fraction,return_delay_s,return_fraction,name
+DC-A,16,300,0.98,lagging,0.70,0.0,1.0,5,1.0,ILLUSTRATIVE data center - trips below 0.70 pu; all demand back after 5 s
+DC-B,21,250,0.98,lagging,0.60,0.05,1.0,5,1.0,ILLUSTRATIVE data center - rides through 50 ms below 0.60 pu; back after 5 s
+DC-C,24,200,0.99,lagging,0.80,0.0,0.9,10,0.5,ILLUSTRATIVE data center - sensitive; half the tripped demand back after 10 s
+DC-D,4,250,0.98,lagging,0.50,0.20,1.0,,,ILLUSTRATIVE data center - rides through normally cleared faults

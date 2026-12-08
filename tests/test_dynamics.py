@@ -26,7 +26,7 @@ def test_common_mode_hand_values():
     # SB at B trips for all three faults.
     model = NetworkModel(three_bus(), "three-bus")
     sites = [Site("SA", 1, 100.0, 0.0, 0.6, 0.0, 1.0), Site("SB", 2, 80.0, 0.0, 0.4, 0.0, 0.5)]
-    res = run_screens(model, sites, Settings(loss_limit_mw=100))
+    res = run_screens(model, sites, Settings(loss_limit_mw=100, line_points_pct=()))
     c = res.common
     assert c.worst_mw == pytest.approx(140.0)          # 100 + 0.5 × 80
     assert c.worst_fault_bus == 1     # tie with bus 2; mean retained V 0.167 (bus 1) < 0.25 (bus 2)
@@ -143,7 +143,9 @@ def test_screen2_agrees_with_time_domain_at_fault_instant(tmp_path):
     p.write_text("site_id,bus,p_mw,ride_through_v_pu,power_factor\nA,9,8,0.7,0.98\nB,14,5,0.8,0.98\nC,10,6,0.75,1.0\n")
     model, sites = load_network(str(DATA / "ieee14.raw")), read_sites(p)
     res = run_screens(model, sites, Settings(prefault="powerflow"))
-    for fb in (4, 5):
+    lines = [f["id"] for f in res.dips.fault_info if f["kind"] == "line" and {f["from"], f["to"]} in ({4, 5}, {2, 4})]
+    assert len(lines) == 2
+    for fb in [4, 5] + lines:
         run_dynamic(model, sites, res, DynSettings(mode="fault", t_end_s=5), fault_bus=fb)
         d = res.dynamic
         k = np.searchsorted(d.series["t_s"], T_EVENT, side="right")     # first point after the fault
@@ -213,3 +215,48 @@ def test_fewer_sets_than_requested(ieee39):
     run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power", t_end_s=5), n_events=5)
     assert len(res.dynamics) == min(n, 5)
     assert any("distinct trip set" in x for x in res.notes)
+
+
+RETURN_EXAMPLE = Path(__file__).parents[1] / "src" / "largeload_screen" / "data" / "ieee39_sites_return_example.csv"
+
+
+def test_load_return_from_backup():
+    """Demand that comes back: the settled rise follows only the demand that stays off."""
+    model, sites = load_network("ieee39"), read_sites(RETURN_EXAMPLE)
+    res = run_screens(model, sites, Settings(line_points_pct=()))
+    run_dynamic(model, sites, res, DynSettings(mode="trip", load_model="power"), fault_bus=16)
+    d = res.dynamic
+    assert d.completed, d.message
+    by = {s.site_id: s for s in sites}
+    expect_back = sum(by[i].trip_mw * by[i].return_fraction for i in ("DC-A", "DC-B", "DC-C"))
+    assert d.mw_returned == pytest.approx(expect_back) == pytest.approx(300 + 250 + 0.5 * 180)
+    assert [(sid, t) for sid, t, _ in d.returns] == [("DC-A", 6.0), ("DC-B", 6.0), ("DC-C", 11.0)]
+    # net loss 730 - 640 = 90 MW: settled rise from the governor droops on 90 MW
+    assert d.f_end_hz - d.f0_hz == pytest.approx(d.df_end_hand_hz, rel=0.1)
+    assert d.df_end_hand_hz < 0.05
+    assert d.f_min_after_return_hz < d.f_end_hz        # the step return pulls the frequency down
+    assert d.v_drop_on_return_pu > 0.01
+    assert any("comes back from backup" in n for n in d.notes)
+
+
+def test_return_columns_are_checked(tmp_path):
+    p = tmp_path / "s.csv"
+    head = "site_id,bus,p_mw,ride_through_v_pu,return_delay_s,return_fraction\n"
+    for row, msg in (("A,16,100,0.7,0,1\n", "greater than 0"), ("A,16,100,0.7,200,1\n", "at most 120"),
+                     ("A,16,100,0.7,5,1.5\n", "between 0 and 1"), ("A,16,100,0.7,,0.5\n", "needs return_delay_s")):
+        p.write_text(head + row)
+        with pytest.raises(InputError, match=msg):
+            read_sites(p)
+    p.write_text(head + "A,16,100,0.7,,\n")
+    assert read_sites(p)[0].return_delay_s is None and read_sites(p)[0].return_mw == 0.0
+
+
+def test_line_fault_event(ieee39):
+    model, sites, res = ieee39
+    lf = "16-17@50%"
+    run_dynamic(model, sites, res, DynSettings(t_end_s=6), fault_bus=lf)
+    d = res.dynamic
+    assert d.completed, d.message
+    assert d.fault_label == "line 16-17 at 50%"
+    assert any("temporary bus" in n for n in d.notes)
+    assert set(d.series["_bus_ids"]) == set(range(1, 40))      # the temporary bus is left out

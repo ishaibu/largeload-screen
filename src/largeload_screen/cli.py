@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .errors import InputError
 
-EXAMPLES = ("ieee39_sites_example.csv",)
+EXAMPLES = ("ieee39_sites_example.csv", "ieee39_curves_example.csv", "ieee39_sites_return_example.csv")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,13 +35,19 @@ def _run(args) -> int:
 
     model = load_network(args.network, dyr=args.dyr, gen_data=args.gen_data)
     sites = read_sites(args.sites)
+    if args.ride_through:
+        from .sites import read_curves
+        sites = read_curves(args.ride_through, sites)
     from .dynamics import DynSettings
     from .screens import run_dynamic
 
     settings = Settings(clearing_time_s=args.clearing_time, dv_watch_pct=args.dv_watch, dv_flag_pct=args.dv_flag,
-                        fault_min_kv=args.fault_min_kv, prefault=args.prefault, loss_limit_mw=args.loss_limit)
+                        fault_min_kv=args.fault_min_kv, prefault=args.prefault, loss_limit_mw=args.loss_limit,
+                        line_points_pct=_line_points(args.line_faults))
     dyn = DynSettings(mode=args.dyn_mode, t_end_s=args.dyn_time, rocof_window_s=args.rocof_window,
                       load_model=args.dyn_load)
+    if args.open and not args.dashboard:
+        raise InputError("--open opens the dashboard: add --dashboard FILE.html.")
     if args.dynamic == "auto":
         dyn.check()          # report bad Screen 4 options before the slower screens run
         if not 1 <= args.dyn_events <= 5:
@@ -65,6 +71,9 @@ def _run(args) -> int:
         from .dashboard import write_dashboard
         path = write_dashboard(model, sites, result, args.dashboard)
         print(f"Dashboard written to {path}")
+        if args.open:
+            import webbrowser
+            webbrowser.open(Path(path).resolve().as_uri())
     if args.csv_dir:
         files = write_csvs(result, args.csv_dir)
         print(f"CSV files written to {Path(args.csv_dir)} ({len(files)} files)")
@@ -75,6 +84,17 @@ def _run(args) -> int:
     for n in result.notes + dyn_notes:
         print(f"  - {n}")
     return 0
+
+
+def _line_points(text: str) -> tuple:
+    t = (text or "").strip().lower()
+    if t in ("none", "off", "0", ""):
+        return ()
+    try:
+        pts = tuple(float(x) for x in t.replace("%", "").split(","))
+    except ValueError:
+        raise InputError("--line-faults takes percentages such as 50 or 25,50,75, or 'none'.") from None
+    return pts
 
 
 def _check(args) -> int:
@@ -120,11 +140,21 @@ def _check(args) -> int:
 def _template(args) -> int:
     from .sites import write_template
 
+    from .sites import write_curve_template
+
     path = Path(args.file)
-    if path.exists() and not args.force:
-        raise InputError(f"{path} already exists (use --force to overwrite).")
+    targets = [path] + ([Path(args.curves)] if args.curves else [])
+    for t in targets:
+        if t.exists() and not args.force:
+            raise InputError(f"{t} already exists (use --force to overwrite).")
     write_template(path)
-    print(f"Wrote {path}. Edit it, then run: largeload-screen run ieee39 --sites {path}")
+    print(f"Wrote {path}.")
+    if args.curves:
+        write_curve_template(args.curves)
+        print(f"Wrote {args.curves} (ride-through curve points for DC-A).")
+        print(f"Edit them, then run: largeload-screen run ieee39 --sites {path} --ride-through {args.curves}")
+    else:
+        print(f"Edit it, then run: largeload-screen run ieee39 --sites {path}")
     return 0
 
 
@@ -154,12 +184,17 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="run Screens 1 to 4")
     net_args(r)
     r.add_argument("--sites", required=True, help="sites CSV file")
+    r.add_argument("--ride-through", metavar="CURVES.csv",
+                   help="optional CSV of ride-through curve points (site_id, v_pu, t_s)")
     r.add_argument("--clearing-time", type=float, default=0.10, metavar="S",
                    help="assumed fault clearing time, seconds (default 0.10)")
     r.add_argument("--dv-watch", type=float, default=3.0, metavar="PCT",
                    help="post-trip voltage change for 'watch', percent (default 3, a common screening value; use your own criteria)")
     r.add_argument("--dv-flag", type=float, default=5.0, metavar="PCT",
                    help="post-trip voltage change for 'flag', percent (default 5, a common screening value; use your own criteria)")
+    r.add_argument("--line-faults", default="50", metavar="PCT",
+                   help="faults along every line at these %% of its length, e.g. 50 (default) or 25,50,75; "
+                        "'none' for bus faults only")
     r.add_argument("--fault-min-kv", type=float, default=0.0, metavar="KV",
                    help="fault only buses at or above this nominal voltage (default: all)")
     r.add_argument("--prefault", choices=("flat", "powerflow"), default="flat",
@@ -169,7 +204,8 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--dynamic", choices=("auto", "off"), default="auto",
                    help="Screen 4: run when dynamic data are available (default auto)")
     r.add_argument("--dyn-fault-bus", metavar="BUS",
-                   help="Screen 4: simulate this fault bus instead of the worst one from Screen 3")
+                   help="Screen 4: simulate this fault instead of the worst ones from Screen 3 (a bus number, or a "
+                        "line fault as listed, e.g. 16-17@50%%)")
     r.add_argument("--dyn-events", type=int, default=3, metavar="N",
                    help="Screen 4: simulate N events from Screen 3, 1 to 5 (default 3)")
     r.add_argument("--dyn-pick", choices=("set", "fault"), default="set",
@@ -185,6 +221,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--out", help="write results to a .json file")
     r.add_argument("--csv-dir", help="also write CSV tables to this folder")
     r.add_argument("--dashboard", metavar="FILE.html", help="also write an interactive dashboard (one HTML file, works offline)")
+    r.add_argument("--open", action="store_true", help="open the dashboard in your browser when it is written")
     r.set_defaults(func=_run)
 
     c = sub.add_parser("check", help="check that a network imports correctly")
@@ -194,6 +231,7 @@ def _parser() -> argparse.ArgumentParser:
 
     t = sub.add_parser("template", help="write a sites CSV template")
     t.add_argument("file", nargs="?", default="sites.csv")
+    t.add_argument("--curves", metavar="CURVES.csv", help="also write a ride-through curve template")
     t.add_argument("--force", action="store_true")
     t.set_defaults(func=_template)
 
