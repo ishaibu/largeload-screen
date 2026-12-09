@@ -6,8 +6,8 @@ authors:
   - family-names: Ibrahim
     given-names: Shaibu
     orcid: "https://orcid.org/0009-0009-5942-9702"
-version: 0.2.0
-date-released: "2026-12-08"
+version: 0.3.0
+date-released: "2026-12-09"
 doi: 10.5281/zenodo.24873744
 identifiers:
   - type: doi
@@ -16,6 +16,9 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.24873745
     description: Version 0.1.0
+  - type: doi
+    value: 10.5281/zenodo.24963490
+    description: Version 0.2.0
 license: GPL-3.0-or-later
 repository-code: "https://github.com/ishaibu/largeload-screen"
 keywords:
@@ -25,11 +28,13 @@ keywords:
   - ride-through
   - short circuit
   - frequency response
+  - battery energy storage
   - interconnection studies
 abstract: >-
   LargeLoad-Screen screens the interconnection of large loads such as data
   centers: grid strength and the voltage change when a site trips, the voltage
   each site retains during a fault at every bus compared with its ride-through
-  threshold, the megawatts that one fault can trip across several sites, and a
-  time-domain simulation (ANDES) of the worst events. It is a screening aid and
+  threshold, the megawatts that one fault can trip across several sites (net of
+  onsite solar and batteries), and a time-domain simulation (ANDES) of the worst
+  events, including the frequency response of battery energy storage. It is a screening aid and
   does not replace an interconnection study.

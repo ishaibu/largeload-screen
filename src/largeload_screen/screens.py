@@ -6,7 +6,9 @@ Screen 1, for each site:
     scr_load       scmva / site MW. Shown for context; there is no industry threshold
                    for loads, so it is not flagged.
     dv_inst_pct    estimated instantaneous voltage rise at the site bus if the site
-                   trips, from the Thevenin impedance: ΔV ≈ (P·R + Q·X) / S_base
+                   trips, from the Thevenin impedance: ΔV ≈ (P·R + Q·X) / S_base, with P the
+                   MW the grid loses (trip_mw, net of onsite generation that disconnects) and
+                   Q the tripped Mvar
                    (sources behind sub-transient reactance, before any control acts)
     dv_dp, dv_dq   voltage sensitivity at the site bus from the power flow,
                    % per 100 MW and % per 100 Mvar of added site demand
@@ -84,6 +86,9 @@ class StrengthRow:
     dv_trip_max_pct: float
     dv_trip_max_bus: object
     flag: str
+    onsite_mw: float = 0.0            # onsite solar + BESS output (behind the meter)
+    net_mw: float | None = None       # demand the grid serves (p_mw - onsite_mw)
+    trip_mw: float | None = None      # MW the grid loses when the site trips
 
 
 @dataclass
@@ -149,6 +154,7 @@ class ScreenResult:
     dynamics: list = field(default_factory=list)   # all simulated events, worst first
     dynamic_skipped: str = ""          # why Screen 4 did not run
     pf_voltages: dict = field(default_factory=dict, repr=False)
+    dyn_settings: dict = field(default_factory=dict)   # Screen 4 settings used (empty if not run)
 
     def to_dict(self) -> dict:
         return {
@@ -165,7 +171,8 @@ class ScreenResult:
                 },
             },
             "screen3_common_mode": self.common.to_dict() if self.common else None,
-            "screen4_load_loss_dynamics": ({"events": [e.to_dict() for e in self.dynamics]} if self.dynamics
+            "screen4_load_loss_dynamics": ({"settings": _plain_settings(self.dyn_settings),
+                                            "events": [e.to_dict() for e in self.dynamics]} if self.dynamics
                                            else {"skipped": self.dynamic_skipped}),
             "notes": self.notes,
         }
@@ -194,7 +201,7 @@ class CommonModeResult:
 def common_mode(dips: DipResult, loss_limit_mw: float | None = None, top: int = 10) -> CommonModeResult:
     """Screen 3 from the Screen 2 trip matrix.
 
-    For every fault: the MW tripped is the sum of trip_fraction × p_mw over the
+    For every fault: the MW tripped is the sum of each site's trip_mw (see sites.py) over the
     sites whose retained voltage falls below their ride-through threshold.
     Ties in MW are broken by the number of sites, then by the deepest average dip.
     The co-trip table counts, for each pair of sites, the faults that trip both.
@@ -265,7 +272,7 @@ def run_screens(model, sites: list[Site], settings: Settings | None = None) -> S
             dv_dp_pct_per_100mw=round(sens["dv_dp"], 3), dv_dq_pct_per_100mvar=round(sens["dv_dq"], 3),
             v_pre_pu=round(pf.v_base[b], 4), dv_trip_poi_pct=round(trip["dv_poi_pct"], 2),
             dv_trip_max_pct=round(trip["dv_max_pct"], 2), dv_trip_max_bus=model.bus_label(trip["max_bus"]),
-            flag=flag))
+            flag=flag, onsite_mw=round(s.onsite_mw, 3), net_mw=round(s.net_mw, 3), trip_mw=round(s.trip_mw, 3)))
     notes += pf.notes
 
     dips = fault_dips(model, zm, sites, site_bus, rows_z, settings,
@@ -377,15 +384,16 @@ class _PowerFlow:
         self.work = copy.deepcopy(net)
         self.load_idx = {}
         for s, b in zip(sites, site_bus):
-            self.load_idx[s.site_id] = pp.create_load(self.work, b, p_mw=s.p_mw, q_mvar=s.q_mvar,
+            self.load_idx[s.site_id] = pp.create_load(self.work, b, p_mw=s.net_mw, q_mvar=s.q_mvar,
                                                       name=f"site {s.site_id}")
         self._run(init="auto")
         self.v_base = self.work.res_bus["vm_pu"].copy()
         va = np.deg2rad(self.work.res_bus["va_degree"])
         self.v_complex = (self.work.res_bus["vm_pu"] * np.exp(1j * va)).to_dict()
         self._saved = self.work.res_bus.copy()
-        self.notes = ["Power flows: all sites added at full demand; generator reactive limits enforced; "
-                      "transformer taps and switched shunts held at their case positions."]
+        self.notes = ["Power flows: all sites added at full demand (net of any onsite solar and BESS output); "
+                      "generator reactive limits enforced; transformer taps and switched shunts held at their "
+                      "case positions."]
 
     def _run(self, init="results"):
         try:
@@ -420,7 +428,7 @@ class _PowerFlow:
                 "dv_dq": (vq[b] - self.v_base[b]) * to_pct_per_100}
 
     def trip(self, s, b) -> dict:
-        v = self._with(s.site_id, scale=1.0 - s.trip_fraction)
+        v = self._with(s.site_id, dp=-s.trip_mw, dq=-s.trip_mvar)
         dv = (v - self.v_base) * 100.0
         k = dv.abs().idxmax()
         return {"dv_poi_pct": float(dv[b]), "dv_max_pct": float(dv[k]), "max_bus": int(k)}
@@ -446,6 +454,7 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
     if pick not in ("set", "fault"):
         raise InputError("--dyn-pick must be 'set' or 'fault'.")
     result.dynamic, result.dynamics, result.dynamic_skipped = None, [], ""
+    result.dyn_settings = asdict(dyn_settings)
     if dynamic_source(model) is None:
         result.dynamic_skipped = unavailable_reason(model)
         return
@@ -484,6 +493,8 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
         ev = simulate_load_loss(model, sites, trip_ids, fb, result.settings.clearing_time_s, dyn_settings,
                                 pf_voltages=pf_v, fault_line=loc if loc["kind"] == "line" else None,
                                 fault_label=d.describe(fb))
+        if ev.bess and dyn_settings.bess_compare and ev.completed:
+            _compare_without_bess(ev, model, sites, trip_ids, fb, result, dyn_settings, pf_v, loc, d)
         ev.notes.append(
             "Screen 4: frequency is the center-of-inertia frequency of the synchronous machines. Hand estimates "
             "assume constant-power loads and no damping; with constant-impedance loads the simulated rise is "
@@ -495,6 +506,32 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
                 f"most {ev.pf_max_dv_vs_screen1_pu:.4f} pu at any bus.")
         result.dynamics.append(ev)
     result.dynamic = result.dynamics[0] if result.dynamics else None
+
+
+def _plain_settings(d: dict) -> dict:
+    out = dict(d)
+    if "bess" in out:
+        out["bess"] = [[b if isinstance(b, (int, str)) else str(b), float(mw)] for b, mw in out["bess"]]
+    return out
+
+
+def _compare_without_bess(ev, model, sites, trip_ids, fb, result, dyn_settings, pf_v, loc, d) -> None:
+    """Simulate the same event with every BESS held at its starting output; attach the comparison to `ev`."""
+    from .dynamics import simulate_load_loss
+
+    ref = simulate_load_loss(model, sites, trip_ids, fb, result.settings.clearing_time_s, dyn_settings,
+                             pf_voltages=pf_v, fault_line=loc if loc["kind"] == "line" else None,
+                             fault_label=d.describe(fb), bess_response=False)
+    if not ref.completed:
+        ev.notes.append("The comparison run with no BESS response did not complete: " + ref.message)
+        return
+    ev.f_max_no_bess_hz, ev.f_end_no_bess_hz = ref.f_max_hz, ref.f_end_hz
+    ev.f_min_after_return_no_bess_hz = ref.f_min_after_return_hz
+    ev.df_end_hand_no_bess_hz = ref.df_end_hand_hz
+    if "t_s" in ev.series and "t_s" in ref.series:
+        ev.series["f_coi_no_bess_hz"] = np.interp(ev.series["t_s"], ref.series["t_s"], ref.series["f_coi_hz"])
+    ev.notes.append("Each BESS result is compared with the same event simulated with every BESS held at its "
+                    "starting output (no frequency response).")
 
 
 def _bus_key(b):

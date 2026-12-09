@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+
+- Onsite solar and battery energy storage (BESS) at the sites: new optional sites columns
+  `solar_mw`, `bess_mw`, `bess_rating_mw`, `bess_droop_pct` and `onsite_on_trip`
+  (`disconnects` or `stays`). Screen 1's power flows use the net demand, and Screens 1, 3 and 4
+  use the MW the grid actually loses when a site trips. Sites without these columns give the
+  same results as 0.2.0.
+- BESS frequency response in Screen 4: grid batteries with `--bess BUS:MW` (with
+  `--bess-droop` and `--bess-deadband`), and onsite batteries with a droop, use the ANDES ESD1
+  model, which can charge. Each event is also simulated with the BESS held at their starting
+  output, so the report, CSV and dashboard show what the BESS changed (`--no-bess-compare`
+  skips that run). The settled-frequency hand estimate includes each BESS's droop and deadband.
+- Dashboard: an Auto / Light / Dark switch in the header (remembered in the browser); a
+  *Rerun needed* box in the Sites panel with the steps and a *Copy command* button (also in
+  the banner); onsite columns in the site editor and Screen 1; a BESS panel, a "no BESS
+  response" trace and a BESS output chart in Screen 4; grid BESS on the maps.
+- `example` also copies `ieee39_sites_onsite_example.csv`; the sites template shows the new
+  columns.
+- README badges for Python, license, demo and software DOI, and an animated Screen 4 playback
+  at the top of the README that opens the live demo.
+
 ## 0.2.0 (2026-12-08)
 
 - Full ride-through curves: an optional CSV of `site_id, v_pu, t_s` points (`--ride-through`),

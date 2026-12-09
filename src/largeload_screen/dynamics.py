@@ -11,8 +11,23 @@ the user picks):
     mode "trip": the same sites are disconnected at t = 1 s, with no fault. This
         isolates the effect of losing the demand.
 
-Each site is added as an ANDES PQ load. A site with trip_fraction < 1 is two
-loads: the part that trips and the part that stays.
+Each site is added as ANDES PQ loads: the part that trips (and, with a return
+delay, the part that comes back) and the part that stays. Onsite solar and BESS
+output (sites.py) is netted from the parts it goes off with ("disconnects"), or
+kept as a separate negative load that stays connected ("stays").
+
+Battery energy storage (BESS) with frequency response, a grid BESS given with
+DynSettings.bess or a site's onsite BESS with bess_droop_pct, is the ANDES ESD1
+model (WECC distributed energy storage, which can charge as well as discharge)
+on a static generator held at unity power factor:
+    droop        ΔP = (Δf - deadband) / (R × f0) × rating, for over-frequency
+                 (the ESD1 model in ANDES 2.0 responds to over-frequency only)
+    limits       output between -rating (charging) and +rating; current limited
+                 to the rating; voltage and frequency tripping switched off
+    energy       1 hour at rating, starting half full (state of charge is not a
+                 limit over these short runs)
+When any BESS responds, the event is simulated a second time with every BESS
+held at its starting output, so the report can show what the BESS changed.
 
 Results (frequency is the center-of-inertia (COI) frequency of all synchronous
 machines, f_COI = f0 × Σ(M_i ω_i) / Σ M_i):
@@ -25,9 +40,10 @@ machines, f_COI = f0 × Σ(M_i ω_i) / Σ M_i):
 
 Hand estimates printed beside the simulation, for a sanity check:
     initial RoCoF ≈ ΔP × f0 / Σ M_i              (M = 2H, system base)
-    settled Δf   from Σ min(gain_i × Δf, headroom_i) = ΔP over the governors
-                 (gain = 1/R, or K for IEEEG1; headroom = output above the
-                 governor's minimum)
+    settled Δf   from Σ min(gain_i × max(Δf - db_i, 0), headroom_i) = ΔP over the
+                 governors (gain = 1/R, or K for IEEEG1; headroom = output above
+                 the governor's minimum; db = 0) and the responding BESS (gain =
+                 rating / R; headroom = rating + starting output; db = deadband)
 They assume constant-power loads and no load or machine damping, so they match
 the simulation closely only in "trip" mode with constant-power loads.
 """
@@ -50,6 +66,8 @@ FAULT_X_PU = 1e-4                     # bolted fault, as in Screen 2
 GOV_R_MODELS = ("TGOV1", "TGOV1N", "TGOV1DB", "TGOV1NDB", "TG2", "HYGOV", "HYGOVDB")
 GOV_K_MODELS = ("IEEEG1",)
 SYNC_MODELS = ("GENROU", "GENCLS")
+BESS_ENERGY_H = 1.0                   # ESD1 energy at rating, hours (not limiting in these runs)
+MAX_GRID_BESS = 5
 EVENT_MODELS = ("Toggle", "Toggler", "Alter", "Fault")
 BUILTIN_DYN = {"ieee39": "ieee39/ieee39_full.xlsx"}
 MAP_BUS_LIMIT = 400
@@ -61,8 +79,23 @@ class DynSettings:
     t_end_s: float = 20.0
     rocof_window_s: float = 0.5
     load_model: str = "impedance"     # "impedance" (ANDES default) or "power"
+    bess: tuple = ()                  # grid BESS: ((bus, rating MW), ...), idle before the event
+    bess_droop_pct: float = 5.0       # droop of the grid BESS (common screening value)
+    bess_deadband_hz: float = 0.036   # deadband of every BESS (common screening value)
+    bess_compare: bool = True         # also simulate each event with no BESS response
 
     def check(self):
+        if len(self.bess) > MAX_GRID_BESS:
+            raise InputError(f"At most {MAX_GRID_BESS} grid BESS (--bess) can be added.")
+        for b, mw in self.bess:
+            if not 0 < float(mw) <= 5000:
+                raise InputError(f"--bess {b}:{mw}: the rating must be greater than 0 and at most 5000 MW.")
+        if len({str(b) for b, _ in self.bess}) != len(self.bess):
+            raise InputError("--bess lists the same bus twice.")
+        if not 0.5 <= self.bess_droop_pct <= 20:
+            raise InputError("--bess-droop must be between 0.5 and 20 (%).")
+        if not 0 <= self.bess_deadband_hz <= 0.5:
+            raise InputError("--bess-deadband must be between 0 and 0.5 Hz.")
         if self.mode not in ("fault", "trip"):
             raise InputError("--dyn-mode must be 'fault' or 'trip'.")
         if self.load_model not in ("impedance", "power"):
@@ -105,6 +138,14 @@ class DynResult:
     f_min_after_return_hz: float = math.nan
     v_drop_on_return_pu: float = math.nan     # largest bus-voltage drop when the demand comes back
     v_drop_on_return_bus: object = None
+    bess: list = field(default_factory=list)      # responding BESS: dicts with id, bus, rating, start MW, droop
+    bess_mw_start: float = math.nan               # total responding BESS output before the event
+    bess_mw_min: float = math.nan                 # lowest total output (most charging) after the event
+    bess_mw_max: float = math.nan                 # highest total output after the event
+    f_max_no_bess_hz: float = math.nan            # the same event with no BESS response
+    f_end_no_bess_hz: float = math.nan
+    f_min_after_return_no_bess_hz: float = math.nan
+    df_end_hand_no_bess_hz: float = math.nan
     notes: list[str] = field(default_factory=list)
     series: dict = field(default_factory=dict, repr=False)
 
@@ -148,8 +189,11 @@ def unavailable_reason(model) -> str:
 
 def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_time_s: float,
                        settings: DynSettings, pf_voltages: dict | None = None, fault_line: dict | None = None,
-                       fault_label: str = "") -> DynResult:
-    """Run one Screen 4 simulation. `trip_ids` are the site_ids that trip."""
+                       fault_label: str = "", bess_response: bool = True) -> DynResult:
+    """Run one Screen 4 simulation. `trip_ids` are the site_ids that trip.
+
+    bess_response=False holds every BESS at its starting output (droop off), for comparison.
+    """
     settings.check()
     src = dynamic_source(model)
     if src is None:
@@ -197,6 +241,13 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     trip_set = set(trip_ids)
     temp_bus = None
     returns = []                              # (site_id, load idx, time back, MW)
+    bess_units = []                           # BESS with frequency response (ESD1)
+    for gb, mw in settings.bess:
+        k = _bus_key(gb)
+        if k not in bus_ids:
+            raise InputError(f"--bess: bus {gb} is not in the dynamic case.")
+        bess_units.append(dict(id=f"BESS at bus {gb}", bus=k, rating_mw=float(mw), start_mw=0.0,
+                               droop_pct=settings.bess_droop_pct))
     trip_loads, site_load_ids = [], {}
     for s in sites:
         b = _bus_key(s.bus)
@@ -207,17 +258,39 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
         # T: trips and stays off; TB: trips and comes back from backup; R: stays connected
         parts = [("T", frac * (1.0 - back)), ("TB", frac * back), ("R", 1.0 - frac)]
         site_load_ids[s.site_id] = []
+        disc = s.onsite_on_trip == "disconnects"
+        dyn_bess = s.bess_responds                     # the staying share of its BESS is an ESD1 model
         for tag, share in parts:
             if share <= 1e-12:
                 continue
+            p = s.p_mw * share
+            if disc:                                   # onsite output goes off (and back) with this part
+                p -= (s.solar_mw + (0.0 if (tag == "R" and dyn_bess) else s.bess_mw)) * share
             idx = f"LLS_{s.site_id}_{tag}"
-            ss.add("PQ", dict(idx=idx, name=idx, bus=b, Vn=vn[b], p0=s.p_mw * share / ss.config.mva,
+            ss.add("PQ", dict(idx=idx, name=idx, bus=b, Vn=vn[b], p0=p / ss.config.mva,
                               q0=s.q_mvar * share / ss.config.mva))
             site_load_ids[s.site_id].append(idx)
             if tag in ("T", "TB"):
                 trip_loads.append(idx)
             if tag == "TB":
-                returns.append((s.site_id, idx, T_EVENT + s.return_delay_s, s.p_mw * share))
+                returns.append((s.site_id, idx, T_EVENT + s.return_delay_s, p))
+        if not disc:                                   # onsite output keeps running: a negative load that stays
+            g = s.solar_mw + (0.0 if dyn_bess else s.bess_mw)
+            if abs(g) > 1e-9:
+                idx = f"LLS_{s.site_id}_G"
+                ss.add("PQ", dict(idx=idx, name=idx, bus=b, Vn=vn[b], p0=-g / ss.config.mva, q0=0.0))
+        if dyn_bess:
+            stay = 1.0 if not disc else 1.0 - frac
+            if stay > 1e-12:
+                bess_units.append(dict(id=f"{s.site_id} BESS", bus=b, rating_mw=s.bess_rating_mw * stay,
+                                       start_mw=s.bess_mw * stay, droop_pct=s.bess_droop_pct))
+    for n, u in enumerate(bess_units, start=1):
+        _add_bess(ss, u, n, vn, settings.bess_deadband_hz, bess_response)
+    if bess_units:
+        notes.append(f"{len(bess_units)} BESS with frequency response (ANDES ESD1): droop "
+                     + ", ".join(f"{u['droop_pct']:g}%" for u in bess_units)
+                     + f", deadband {settings.bess_deadband_hz * 1000:g} mHz"
+                     + ("" if bess_response else "; held at their starting output in this comparison run") + ".")
     for idx in trip_loads:
         ss.add("Toggle", dict(idx=f"TRIP_{idx}", model="PQ", dev=idx, t=T_EVENT))
     for sid, idx, t_back, _mw in returns:
@@ -258,7 +331,7 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
         raise InputError("The dynamic case has no synchronous machine models (GENROU or GENCLS).")
     m_all = np.concatenate([np.asarray(g.M.v) * np.asarray(g.u.v) for g in sync])
     with_machine = set().union(*[{gen for gen, u in zip(g.gen.v, g.u.v) if u > 0} for g in sync])
-    for name in ("REGCA1", "REGCV1", "REGCV2", "REGF1", "REGF2", "REGF3"):
+    for name in ("REGCA1", "REGCV1", "REGCV2", "REGF1", "REGF2", "REGF3", "PVD1", "ESD1"):
         m = getattr(ss, name, None)
         if m is not None and m.n:
             with_machine |= set(m.gen.v)
@@ -285,6 +358,10 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
                              round(mw_tripped, 3), f0, fault_label=fault_label, notes=notes)
     # governor set points (tm0) are known only after the dynamic initialization
     govs, gov_missing = _governor_response(ss)
+    if bess_response:
+        mva = ss.config.mva
+        govs = govs + [(u["rating_mw"] / mva / (u["droop_pct"] / 100.0), (u["rating_mw"] + u["start_mw"]) / mva,
+                        settings.bess_deadband_hz / f0) for u in bess_units]
     dp_pu = mw_tripped / ss.config.mva
     mw_back = float(sum(r[3] for r in returns))
     rocof_hand = dp_pu * f0 / m_all.sum()
@@ -319,7 +396,8 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
                     clearing_time_s if settings.mode == "fault" else None, sorted(trip_set),
                     round(mw_tripped, 3), f0, rocof_hand_hz_s=rocof_hand, df_end_hand_hz=df_hand,
                     pf_max_dv_vs_screen1_pu=pf_dv, fault_label=fault_label, notes=notes,
-                    mw_returned=round(mw_back, 3), returns=[(r[0], round(r[2], 4), round(r[3], 3)) for r in returns])
+                    mw_returned=round(mw_back, 3), returns=[(r[0], round(r[2], 4), round(r[3], 3)) for r in returns],
+                    bess=[{k: (_plain_bus(v) if k == "bus" else v) for k, v in u.items()} for u in bess_units])
     if len(t) < 3:
         return res
 
@@ -362,12 +440,39 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
     site_buses = sorted({_bus_key(s.bus) for s in sites})
     res.series = {"t_s": t, "f_coi_hz": f_coi, "v_max_pu": v.max(axis=1),
                   **{f"v_bus_{b}_pu": v[:, buses.index(b)] for b in site_buses}}
+    if bess_units and getattr(ss, "ESD1", None) is not None and ss.ESD1.n:
+        e = ss.ESD1
+        p_bess = (ss.dae.ts.x[:, e.Ipout_y.a] * ss.dae.ts.y[:, e.v.a]).sum(axis=1) * ss.config.mva
+        res.series["bess_mw"] = p_bess
+        res.bess_mw_start = float(p_bess[0])
+        res.bess_mw_min = float(p_bess[after].min())
+        res.bess_mw_max = float(p_bess[after].max())
     # Every bus voltage, for the dashboard's animated map (kept for networks up to
     # MAP_BUS_LIMIT buses so the dashboard file stays small).
     if len(buses) <= MAP_BUS_LIMIT:
         res.series["_bus_ids"] = list(buses)
         res.series["_v_all"] = v
     return res
+
+
+def _add_bess(ss, u: dict, n: int, vn: dict, deadband_hz: float, respond: bool) -> None:
+    """A BESS as a static generator (unity power factor in the power flow) with the ANDES ESD1 model."""
+    mva, b, rating = ss.config.mva, u["bus"], u["rating_mw"]
+    gen = f"LLS_BESSG{n}"
+    # qmax = qmin = 0: with PV.pv2pq the generator becomes a PQ injection, so it does not control voltage
+    ss.add("PV", dict(idx=gen, name=gen, bus=b, Vn=vn[b], Sn=rating, p0=u["start_mw"] / mva, q0=0.0,
+                      pmax=rating / mva, pmin=-rating / mva, qmax=0.0, qmin=0.0, v0=1.0))
+    fn = float(ss.config.freq)
+    ss.add("ESD1", dict(idx=f"LLS_BESS{n}", name=f"LLS_BESS{n}", bus=b, gen=gen, Sn=rating, fn=fn,
+                        pqflag=1,                               # active-power priority at the current limit
+                        fdbd=-deadband_hz,
+                        ddn=(1.0 / (u["droop_pct"] / 100.0 * fn)) if respond else 0.0,   # pu (rating) per Hz
+                        pmx=1.0, ialim=1.0, recflag=0,          # limits at rating; no voltage or frequency trip
+                        En=rating * BESS_ENERGY_H, SOCinit=0.5))
+
+
+def _plain_bus(b):
+    return int(b) if isinstance(b, (int, np.integer)) else b
 
 
 def _split_line(ss, loc: dict, vn: dict):
@@ -455,26 +560,28 @@ def _governor_response(ss) -> tuple[list[tuple[float, float]], int]:
     return out, len(machines - governed)
 
 
-def settled_df_pu(dp_pu: float, govs: list[tuple[float, float]]) -> float:
-    """Frequency rise x (pu) where Σ min(gain_i · x, headroom_i) = ΔP.
+def settled_df_pu(dp_pu: float, govs: list) -> float:
+    """Frequency rise x (pu) where Σ min(gain_i · max(x - db_i, 0), headroom_i) = ΔP.
 
-    NaN if the governors' downward range cannot absorb ΔP.
+    Each entry of `govs` is (gain, headroom) or (gain, headroom, deadband), system base.
+    NaN if the responses together cannot absorb ΔP.
     """
     if dp_pu <= 0:
         return 0.0
-    govs = [(g, h) for g, h in govs if g > 0]
-    if not govs or sum(h for _, h in govs) < dp_pu:
+    units = [(float(u[0]), float(u[1]), float(u[2]) if len(u) > 2 else 0.0) for u in govs if u[0] > 0]
+    if not units or sum(h for _, h, _ in units) < dp_pu:
         return math.nan
-    # break points where each governor reaches its limit
-    remaining, slope, x = dp_pu, sum(g for g, _ in govs), 0.0
-    for g, h in sorted(govs, key=lambda gh: gh[1] / gh[0]):
-        x_lim = h / g
-        need = slope * (x_lim - x)
-        if need >= remaining:
-            return x + remaining / slope
-        remaining -= need
-        x = x_lim
-        slope -= g
+
+    def absorbed(x):
+        return sum(min(g * max(x - d, 0.0), h) for g, h, d in units)
+
+    # absorbed(x) is continuous and non-decreasing: exact on each linear piece, so solve
+    # piece by piece between the break points (deadband edges and limits).
+    pts = sorted({0.0} | {d for _, _, d in units} | {d + h / g for g, h, d in units})
+    for x0, x1 in zip(pts, pts[1:]):
+        a0, a1 = absorbed(x0), absorbed(x1)
+        if a1 >= dp_pu:
+            return x0 if a1 == a0 else x0 + (dp_pu - a0) * (x1 - x0) / (a1 - a0)
     return math.nan
 
 

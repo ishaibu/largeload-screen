@@ -13,6 +13,6 @@ These are screening calculations. They show where to look; they do not replace
 detailed dynamic or electromagnetic transient (EMT) studies.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .errors import InputError  # noqa: F401

@@ -131,6 +131,44 @@ once. Select bus 29 on the map and choose *Add a site at bus 29* to add a 200 MW
 A banner shows the command to rerun with the edited sites, and *Download sites file* saves
 them, so Screen 4 and the power-flow values of Screen 1 can be updated.
 
+### What-if 6: onsite solar and batteries
+
+`ieee39_sites_onsite_example.csv` gives the same four sites onsite generation:
+
+| Site | Onsite | When the site trips | MW the grid loses |
+|---|---|---|---|
+| DC-A | 60 MW solar | goes off with the site | 300 − 60 = 240 |
+| DC-B | idle 100 MW BESS, 2% droop | keeps running (and responds to frequency) | 250 |
+| DC-C | 40 MW solar | keeps running while 90% of the load trips | 0.9 × 200 = 180 |
+| DC-D | BESS charging at 50 MW | goes off with the site | 250 + 50 = 300 |
+
+Screen 3's worst fault (bus 16) now trips 670 MW instead of 730 MW, because DC-A's solar goes
+off with it. DC-C's loss does not shrink: its solar keeps running, so the grid loses the full
+tripped load. In the dashboard, change DC-A's solar to 100 MW in the *Sites* panel: the worst
+fault drops to 630 MW at once, and a *Rerun needed* box shows the command (with *Copy command*)
+to update Screen 4.
+
+### What-if 7: a battery's frequency response
+
+Add a grid battery at bus 16, idle before the event:
+
+```
+largeload-screen run ieee39 --sites my_examples/ieee39_sites_onsite_example.csv --bess 16:200 --dashboard dashboard.html --open
+```
+
+Screen 4 now has two BESS with frequency response: the 200 MW grid BESS (5% droop) and DC-B's
+100 MW onsite BESS (2% droop), both with a 36 mHz deadband. For event 1 (670 MW) they charge
+up to 39 MW right after the fault and about 14 MW once the frequency settles. Each event is
+also simulated with the BESS held at their starting output: the settled frequency is 60.130 Hz
+with the BESS and 60.133 Hz without, so they lower the settled rise by 3.2 mHz. With
+`--bess 16:500 --bess-droop 2` the BESS charge up to 117 MW and lower it by 9.7 mHz.
+
+The effect is small in this case because its frequency rise is small: generator 39, the
+equivalent of the rest of the interconnection, has a 50 s inertia constant and a governor, so
+the frequency settles only about 0.1 Hz above the deadband. A BESS matters more in a weaker
+system or with a larger loss. The dashboard's Screen 4 shows the trace without BESS response
+(dashed) next to the simulated one, and a BESS output chart.
+
 ## 2. A PSS/E case with dynamic data (IEEE 14-bus)
 
 ```

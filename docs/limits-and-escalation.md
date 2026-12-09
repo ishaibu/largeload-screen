@@ -23,6 +23,8 @@ specifies, and check their current status.
 | 3. Common-mode trip | MW from Screen 2's trip decisions, at full site demand | Inherits all Screen 2 limits. Real demand varies hour to hour. |
 | 4. Load-loss dynamics | The fault is cleared without disconnecting equipment | Post-fault network is stronger than after a real line trip. |
 | 4. Load-loss dynamics | Site demand modeled like other loads (constant impedance by default); demand comes back from backup as one step after the delay you give | Ride-through behavior inside the site (UPS controls, staged reconnection, ramping back) is not simulated; one step is the fastest, harshest return. |
+| 1, 3, 4 | Onsite solar and BESS at a fixed output for the studied hour, unity power factor, going off with the site or staying on as you set | Results hold for that hour only; output that changes with irradiance or charging schedules changes the MW lost. Without droop they are modeled as negative load (no inverter dynamics or fault current). |
+| 4. Load-loss dynamics | BESS frequency response: generic ANDES ESD1 model, over-frequency only, state of charge not limiting, no battery fault current | Shows the order of magnitude of a battery's help after a load loss, not a specific product's response; under-frequency support (for example when demand comes back) is not modeled. |
 | Dashboard editor | Screens 1 to 3 only, flat pre-fault voltage, networks up to 300 buses | Screen 4 and the power-flow values of Screen 1 need a rerun with the edited sites file. |
 | 4. Load-loss dynamics | Only models ANDES supports; generators without a dynamic model are held at fixed output (reported) | Frequency response may be optimistic or pessimistic depending on what is missing. |
 | 4. Load-loss dynamics | Built-in IEEE 39-bus dynamic case has its own load and dispatch | Use it to learn the tool, not to compare numbers with Screens 1–3 exactly. |
@@ -59,6 +61,12 @@ Escalate a case when **any** of these is true:
    below nominal or the voltage drop on return exceeds your limits.
    Next step: coordinate the sites' reconnection (staggered or ramped return) and study it
    with the sites' actual controls.
+
+8. **The result depends on onsite generation or a battery.** The MW lost changes with
+   whether the onsite solar and BESS disconnect with the site, or a BESS's frequency response
+   is what keeps the frequency within your limits.
+   Next step: confirm the site's actual behavior on a trip (protection and transfer scheme)
+   and study the battery with its manufacturer model and controls.
 
 ## What a clean result means
 

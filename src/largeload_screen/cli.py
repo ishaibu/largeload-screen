@@ -11,7 +11,8 @@ from pathlib import Path
 from . import __version__
 from .errors import InputError
 
-EXAMPLES = ("ieee39_sites_example.csv", "ieee39_curves_example.csv", "ieee39_sites_return_example.csv")
+EXAMPLES = ("ieee39_sites_example.csv", "ieee39_curves_example.csv", "ieee39_sites_return_example.csv",
+            "ieee39_sites_onsite_example.csv")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,7 +46,9 @@ def _run(args) -> int:
                         fault_min_kv=args.fault_min_kv, prefault=args.prefault, loss_limit_mw=args.loss_limit,
                         line_points_pct=_line_points(args.line_faults))
     dyn = DynSettings(mode=args.dyn_mode, t_end_s=args.dyn_time, rocof_window_s=args.rocof_window,
-                      load_model=args.dyn_load)
+                      load_model=args.dyn_load, bess=tuple(_bess(x) for x in (args.bess or [])),
+                      bess_droop_pct=args.bess_droop, bess_deadband_hz=args.bess_deadband,
+                      bess_compare=not args.no_bess_compare)
     if args.open and not args.dashboard:
         raise InputError("--open opens the dashboard: add --dashboard FILE.html.")
     if args.dynamic == "auto":
@@ -84,6 +87,19 @@ def _run(args) -> int:
     for n in result.notes + dyn_notes:
         print(f"  - {n}")
     return 0
+
+
+def _bess(text: str) -> tuple:
+    """'16:200' -> (16, 200.0): a grid BESS at bus 16 rated 200 MW."""
+    bus, sep, mw = str(text).partition(":")
+    try:
+        if not sep or not bus.strip():
+            raise ValueError
+        rating = float(mw)
+    except ValueError:
+        raise InputError(f"--bess {text}: use BUS:MW, for example --bess 16:200.") from None
+    bus = bus.strip()
+    return (int(bus) if bus.isdigit() else bus, rating)
 
 
 def _line_points(text: str) -> tuple:
@@ -218,6 +234,15 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--dyn-time", type=float, default=20.0, metavar="S", help="Screen 4: simulated time (default 20 s)")
     r.add_argument("--rocof-window", type=float, default=0.5, metavar="S",
                    help="Screen 4: window for the rate of change of frequency (default 0.5 s)")
+    r.add_argument("--bess", action="append", metavar="BUS:MW",
+                   help="Screen 4: add a grid battery (BESS) with frequency response at a bus, idle before the "
+                        "event, e.g. --bess 16:200; repeat for more (up to 5)")
+    r.add_argument("--bess-droop", type=float, default=5.0, metavar="PCT",
+                   help="Screen 4: droop of the grid BESS, percent (default 5, a common screening value)")
+    r.add_argument("--bess-deadband", type=float, default=0.036, metavar="HZ",
+                   help="Screen 4: frequency deadband of every BESS, Hz (default 0.036, a common screening value)")
+    r.add_argument("--no-bess-compare", action="store_true",
+                   help="Screen 4: skip the second run of each event with no BESS response (faster)")
     r.add_argument("--out", help="write results to a .json file")
     r.add_argument("--csv-dir", help="also write CSV tables to this folder")
     r.add_argument("--dashboard", metavar="FILE.html", help="also write an interactive dashboard (one HTML file, works offline)")

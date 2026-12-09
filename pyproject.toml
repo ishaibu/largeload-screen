@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "largeload-screen"
-version = "0.2.0"
-description = "Interconnection screening for large loads such as data centers: site strength, fault-dip exposure, common-mode trips and load-loss dynamics"
+version = "0.3.0"
+description = "Interconnection screening for large loads such as data centers: site strength, fault-dip exposure, common-mode trips, load-loss dynamics and battery frequency response"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Shaibu Ibrahim, P.E." }]
-keywords = ["power-systems", "large-loads", "data-centers", "ride-through", "interconnection", "short-circuit"]
+keywords = ["power-systems", "large-loads", "data-centers", "ride-through", "interconnection", "short-circuit", "battery-storage", "frequency-response"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",

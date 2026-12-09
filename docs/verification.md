@@ -164,6 +164,50 @@ and rejected: on the example it gave 0.4 to 0.8% where the power flow gives 2.8 
 because generators reach their reactive limits. The editor therefore shows "rerun" for the
 power-flow columns.
 
+## 10. Onsite solar and BESS (tests/test_onsite_bess.py)
+
+MW the grid loses with the onsite example (Screen 3):
+
+| Site | Hand | Tool |
+|---|---|---|
+| DC-A: 300 MW load, 60 MW solar, disconnects | 300 − 60 = 240 | 240 |
+| DC-B: 250 MW, BESS stays | 250 | 250 |
+| DC-C: 200 MW, trip fraction 0.9, 40 MW solar stays | 0.9 × 200 = 180 | 180 |
+| DC-D: 250 MW, BESS charging 50 MW, disconnects | 250 + 50 = 300 | 300 |
+| Worst fault (bus 16: DC-A, DC-B, DC-C) | 240 + 250 + 180 = 670 | 670 (Screen 3 and Screen 4) |
+
+Screen 1: the instantaneous voltage step equals (P·R + Q·X) ÷ S_base with P the MW lost, at
+every site; a 300 MW site with 100 MW of solar gives the same power-flow voltages as a plain
+200 MW site (to 1 × 10⁻⁶ pu).
+
+## 11. BESS frequency response (tests/test_onsite_bess.py)
+
+ANDES ESD1 droop: ΔP = (Δf − deadband) ÷ (R × f0) × rating, charging for over-frequency.
+Prototype check: a 300 MW BESS, 5% droop, 36 mHz deadband, settled rise 0.1335 Hz:
+(0.1335 − 0.036) ÷ (0.05 × 60) × 300 = 9.75 MW; simulated 9.7 MW.
+
+Test case: onsite example, trip mode, constant-power loads, 670 MW lost, grid BESS 500 MW and
+DC-B's 100 MW BESS, both at 2% droop:
+
+| Quantity | Hand | Tool |
+|---|---|---|
+| BESS output at the end, from the droop at the simulated settled frequency (60.172 Hz) | −68.06 MW | −68.06 MW (test tolerance 0.5 MW) |
+| Settled frequency with BESS (governors + BESS droop and deadband) | 60.166 Hz | 60.172 Hz (within 5%) |
+| Settled frequency without BESS response | 60.184 Hz | 60.191 Hz (within 5%) |
+| Settled rise lowered by the BESS | 18 mHz | 19 mHz (test tolerance 25%) |
+
+The settled-frequency hand estimate solves Σ min(gain × max(Δf − deadband, 0), range) = ΔP
+piece by piece; it is tested on its own with hand values (deadband not reached, BESS at its
+limit, not enough range).
+
+## 12. Dashboard theme switch and rerun box (tests/test_onsite_bess.py)
+
+In a real browser: Auto follows the device's light or dark setting, Light and Dark override
+it, and the choice is kept after a reload. Editing a site shows the *Rerun needed* box with the
+command; *Copy command* copies it. With onsite generation, the page's Screens 1 to 3 equal a
+Python run with the same edited sites (MW lost, instantaneous voltage step, worst fault and
+trip sets).
+
 ## Issues found and fixed while building Screens 3 and 4
 
 - ANDES reads the reactive-limit and load-model settings only when it creates the models;
@@ -177,6 +221,9 @@ power-flow columns.
 - Ties for the worst fault are broken by the deepest average dip instead of bus order.
 
 ## Not yet verified
+
+- BESS frequency response against a detailed battery model or field data (the ESD1 model with
+  ANDES example values is generic).
 
 - Retained voltages against a commercial short-circuit program (planned: ETAP model of
   the IEEE 39-bus case).

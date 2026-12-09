@@ -92,13 +92,19 @@ def write_csvs(result: ScreenResult, folder: str | Path) -> list[Path]:
 
 
 def summary_text(result: ScreenResult) -> str:
+    onsite = any(r.onsite_mw for r in result.strength)
     lines = ["", "Screen 1 - site strength",
-             f"{'site':<10}{'bus':>6}{'MW':>8}{'SC MVA':>10}{'X/R':>7}{'SCR':>7}{'dV trip %':>11}{'flag':>7}"]
+             f"{'site':<10}{'bus':>6}{'MW':>8}" + (f"{'onsite':>8}{'lost':>8}" if onsite else "")
+             + f"{'SC MVA':>10}{'X/R':>7}{'SCR':>7}{'dV trip %':>11}{'flag':>7}"]
     for r in result.strength:
         dv = max(abs(r.dv_trip_poi_pct), abs(r.dv_trip_max_pct))
         xr = f"{r.x_over_r:.1f}" if r.x_over_r is not None else "-"
-        lines.append(f"{r.site_id:<10}{str(r.bus):>6}{r.p_mw:>8.0f}{r.scmva:>10.0f}{xr:>7}{r.scr_load:>7.1f}"
+        extra = f"{r.onsite_mw:>8.0f}{(r.trip_mw or 0):>8.0f}" if onsite else ""
+        lines.append(f"{r.site_id:<10}{str(r.bus):>6}{r.p_mw:>8.0f}{extra}{r.scmva:>10.0f}{xr:>7}{r.scr_load:>7.1f}"
                      f"{dv:>11.2f}{r.flag:>7}")
+    if onsite:
+        lines.append("MW = site load; onsite = solar + BESS output behind the meter; lost = MW the grid loses "
+                     "if the site trips.")
     lines += ["", "Screen 2 - fault-dip exposure",
               f"{'site':<10}{'faults that trip / screened':>30}"]
     for s in result.dips.site_summary():
@@ -137,6 +143,14 @@ def summary_text(result: ScreenResult) -> str:
                      f"(hand estimate {_f(d.f0_hz + d.df_end_hand_hz, 3)} Hz, constant-power basis)")
         lines.append(f"  Largest RoCoF {_f(d.rocof_max_hz_s, 3)} Hz/s (hand estimate of initial RoCoF "
                      f"{_f(d.rocof_hand_hz_s, 3)} Hz/s)")
+        if d.bess:
+            total = sum(u["rating_mw"] for u in d.bess)
+            lines.append(f"  BESS response ({len(d.bess)} unit(s), {total:.0f} MW): output from {_f(d.bess_mw_start, 1)} MW "
+                         f"to {_f(d.bess_mw_min, 1)} MW (negative = charging)")
+            if d.f_end_no_bess_hz is not None and d.f_end_no_bess_hz == d.f_end_no_bess_hz:
+                lines.append(f"  Without BESS response: peak {_f(d.f_max_no_bess_hz, 3)} Hz, settled "
+                             f"{_f(d.f_end_no_bess_hz, 3)} Hz (the BESS lowered the settled rise by "
+                             f"{_f(1000 * (d.f_end_no_bess_hz - d.f_end_hz), 1)} mHz)")
         if d.returns:
             when = ", ".join(f"{sid} at {t:g} s" for sid, t, _ in d.returns)
             lines.append(f"  Demand back from backup: {d.mw_returned:.0f} MW ({when}); lowest frequency after it "

@@ -1,0 +1,5 @@
+site_id,bus,p_mw,power_factor,pf_type,ride_through_v_pu,ride_through_t_s,trip_fraction,solar_mw,bess_mw,bess_rating_mw,bess_droop_pct,onsite_on_trip,name
+DC-A,16,300,0.98,lagging,0.70,0.0,1.0,60,0,,,disconnects,ILLUSTRATIVE data center - 60 MW onsite solar that goes off with the site
+DC-B,21,250,0.98,lagging,0.60,0.05,1.0,0,0,100,2,stays,ILLUSTRATIVE data center - idle 100 MW BESS with 2% droop that keeps running
+DC-C,24,200,0.99,lagging,0.80,0.0,0.9,40,0,,,stays,ILLUSTRATIVE data center - 40 MW onsite solar that keeps running when the load trips
+DC-D,4,250,0.98,lagging,0.50,0.20,1.0,0,-50,100,,disconnects,ILLUSTRATIVE data center - BESS charging at 50 MW (no frequency response)

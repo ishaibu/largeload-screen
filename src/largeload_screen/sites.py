@@ -13,7 +13,22 @@ One row per site. Columns (names are case-insensitive):
     return_delay_s     optional  seconds after the trip until the tripped demand comes back
                                  (transfer back from UPS or backup); blank = it does not come back
     return_fraction    optional  share of the tripped MW that comes back, 0 to 1, default 1.0
+    solar_mw           optional  onsite solar output behind the site's meter at the studied hour, MW, default 0
+    bess_mw            optional  onsite battery (BESS) output at the studied hour, MW: positive when
+                                 discharging, negative when charging; default 0
+    bess_rating_mw     optional  onsite BESS power rating, MW; default |bess_mw|
+    bess_droop_pct     optional  droop of the onsite BESS's frequency response, % (blank = no response)
+    onsite_on_trip     optional  what the onsite solar and BESS do when the site trips:
+                                 disconnects (default: they go off with the tripping share of the site)
+                                 or stays (they keep running, so the grid loses the full tripped load)
     name               optional  description
+
+p_mw is the site's own demand (load). Its power factor applies to that load;
+onsite solar and BESS run at unity power factor. The grid serves the net demand
+p_mw - solar_mw - bess_mw, which must be greater than 0 (the tool screens sites
+that import power). When the site trips, the grid loses
+    trip_fraction x net demand   (onsite_on_trip = disconnects)
+    trip_fraction x p_mw         (onsite_on_trip = stays)
 
 The ride-through threshold is the site's own value (from the owner, the
 equipment data, or the transmission owner's requirement). The tool ships no
@@ -43,12 +58,13 @@ from .errors import InputError
 
 REQUIRED = ("site_id", "bus", "p_mw", "ride_through_v_pu")
 OPTIONAL = ("power_factor", "pf_type", "ride_through_t_s", "trip_fraction", "return_delay_s", "return_fraction",
-            "name")
+            "solar_mw", "bess_mw", "bess_rating_mw", "bess_droop_pct", "onsite_on_trip", "name")
+ONSITE_MODES = ("disconnects", "stays")
 CURVE_COLUMNS = ("site_id", "v_pu", "t_s")
 
-TEMPLATE = """site_id,bus,p_mw,power_factor,pf_type,ride_through_v_pu,ride_through_t_s,trip_fraction,return_delay_s,return_fraction,name
-DC-A,16,300,0.98,lagging,0.70,0.0,1.0,,,Example data center A (ILLUSTRATIVE values)
-DC-B,21,250,0.98,lagging,0.70,0.0,0.8,,,Example data center B (ILLUSTRATIVE values)
+TEMPLATE = """site_id,bus,p_mw,power_factor,pf_type,ride_through_v_pu,ride_through_t_s,trip_fraction,return_delay_s,return_fraction,solar_mw,bess_mw,bess_rating_mw,bess_droop_pct,onsite_on_trip,name
+DC-A,16,300,0.98,lagging,0.70,0.0,1.0,,,,,,,,Example data center A (ILLUSTRATIVE values)
+DC-B,21,250,0.98,lagging,0.70,0.0,0.8,,,40,0,100,5,stays,Example data center B with onsite solar and a BESS (ILLUSTRATIVE values)
 """
 
 CURVE_TEMPLATE = """site_id,v_pu,t_s
@@ -71,10 +87,35 @@ class Site:
     curve: tuple = ()                    # ((v_pu, t_s), ...) sorted by v_pu; empty = single step
     return_delay_s: float | None = None  # None: tripped demand does not come back
     return_fraction: float = 1.0
+    solar_mw: float = 0.0                # onsite solar output (behind the meter)
+    bess_mw: float = 0.0                 # onsite BESS output: + discharging, - charging
+    bess_rating_mw: float = 0.0          # onsite BESS power rating
+    bess_droop_pct: float | None = None  # None: the onsite BESS gives no frequency response
+    onsite_on_trip: str = "disconnects"  # or "stays"
+
+    @property
+    def onsite_mw(self) -> float:
+        """Onsite generation output (solar + BESS) at the studied hour."""
+        return self.solar_mw + self.bess_mw
+
+    @property
+    def net_mw(self) -> float:
+        """Demand the grid serves: the site's load minus its onsite generation."""
+        return self.p_mw - self.onsite_mw
+
+    @property
+    def has_onsite(self) -> bool:
+        return self.solar_mw != 0 or self.bess_mw != 0 or self.bess_rating_mw > 0
+
+    @property
+    def bess_responds(self) -> bool:
+        return self.bess_droop_pct is not None and self.bess_rating_mw > 0
 
     @property
     def trip_mw(self) -> float:
-        return self.p_mw * self.trip_fraction
+        """MW the grid loses when the site trips."""
+        base = self.net_mw if self.onsite_on_trip == "disconnects" else self.p_mw
+        return base * self.trip_fraction
 
     @property
     def trip_mvar(self) -> float:
@@ -164,7 +205,28 @@ def _parse_row(row: dict, n: int, fname: str) -> Site:
         raise InputError(f"{where}: return_fraction must be between 0 and 1.")
     if row.get("return_fraction") and delay is None:
         raise InputError(f"{where}: return_fraction needs return_delay_s.")
-    return Site(sid, row["bus"], p, q, v, t, frac, row.get("name", ""), (), delay, rfrac)
+    solar = _num(row.get("solar_mw") or "0", where, "solar_mw")
+    if solar < 0:
+        raise InputError(f"{where}: solar_mw cannot be negative.")
+    bess = _num(row.get("bess_mw") or "0", where, "bess_mw")
+    rating = _num(row.get("bess_rating_mw") or str(abs(bess)), where, "bess_rating_mw")
+    if rating < abs(bess) - 1e-9:
+        raise InputError(f"{where}: bess_rating_mw must be at least the size of bess_mw ({abs(bess):g} MW).")
+    droop = None
+    if row.get("bess_droop_pct"):
+        droop = _num(row["bess_droop_pct"], where, "bess_droop_pct")
+        if not 0.5 <= droop <= 20:
+            raise InputError(f"{where}: bess_droop_pct must be between 0.5 and 20 (%), or blank for no response.")
+        if rating <= 0:
+            raise InputError(f"{where}: bess_droop_pct needs a BESS (bess_rating_mw or bess_mw).")
+    mode = (row.get("onsite_on_trip") or "disconnects").lower()
+    if mode not in ONSITE_MODES:
+        raise InputError(f"{where}: onsite_on_trip must be 'disconnects' or 'stays'.")
+    if p - solar - bess <= 1e-9:
+        raise InputError(f"{where}: the onsite solar and BESS output ({solar + bess:g} MW) must be smaller than "
+                         f"p_mw ({p:g} MW): the tool screens sites that draw power from the grid.")
+    return Site(sid, row["bus"], p, q, v, t, frac, row.get("name", ""), (), delay, rfrac,
+                solar, bess, rating, droop, mode)
 
 
 def read_curves(path: str | Path, sites: list[Site]) -> list[Site]:
