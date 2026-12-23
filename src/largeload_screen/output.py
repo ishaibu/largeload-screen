@@ -139,7 +139,9 @@ def summary_text(result: ScreenResult) -> str:
                      f"loads {d.load_model}")
         if not d.completed:
             lines.append(f"  WARNING: {d.message}")
-        lines.append(f"  Frequency peak {_f(d.f_max_hz, 3)} Hz, settled {_f(d.f_end_hz, 3)} Hz "
+        settled = (f"settled {_f(d.f_end_hz, 3)} Hz" if _ok(d.f_end_hz)
+                   else "no settled value (the event did not complete)")
+        lines.append(f"  Frequency peak {_f(d.f_max_hz, 3)} Hz, {settled} "
                      f"(hand estimate {_f(d.f0_hz + d.df_end_hand_hz, 3)} Hz, constant-power basis)")
         lines.append(f"  Largest RoCoF {_f(d.rocof_max_hz_s, 3)} Hz/s (hand estimate of initial RoCoF "
                      f"{_f(d.rocof_hand_hz_s, 3)} Hz/s)")
@@ -154,11 +156,25 @@ def summary_text(result: ScreenResult) -> str:
         if d.returns:
             when = ", ".join(f"{sid} at {t:g} s" for sid, t, _ in d.returns)
             lines.append(f"  Demand back from backup: {d.mw_returned:.0f} MW ({when}); lowest frequency after it "
-                         f"{_f(d.f_min_after_return_hz, 3)} Hz, largest voltage drop {_f(d.v_drop_on_return_pu, 3)} pu "
-                         f"(bus {d.v_drop_on_return_bus})")
-        lines.append(f"  Highest bus voltage after clearing {_f(d.v_max_post_pu, 3)} pu (bus {d.v_max_post_bus}); "
-                     f"at the end {_f(d.v_end_max_pu, 3)} pu (bus {d.v_end_max_bus})")
+                         f"{_f(d.f_min_after_return_hz, 3)} Hz, largest voltage drop {_f(d.v_drop_on_return_pu, 3)} pu"
+                         f"{_on_bus(d.v_drop_on_return_bus)}")
+        end = (f"at the end {_f(d.v_end_max_pu, 3)} pu{_on_bus(d.v_end_max_bus)}" if _ok(d.v_end_max_pu)
+               else "no end value (the event did not complete)")
+        lines.append(f"  Highest bus voltage after clearing {_f(d.v_max_post_pu, 3)} pu{_on_bus(d.v_max_post_bus)}; "
+                     + end)
     return "\n".join(lines)
+
+
+def _ok(v) -> bool:
+    try:
+        import math
+        return v is not None and math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _on_bus(b) -> str:
+    return "" if b is None else f" (bus {b})"
 
 
 def _f(v, nd):

@@ -9,7 +9,7 @@ pytest.importorskip("pypowsybl")
 from largeload_screen.errors import InputError  # noqa: E402
 from largeload_screen.network import load_network  # noqa: E402
 from largeload_screen.psse import (  # noqa: E402
-    XDSS_POSITION, _tokens, compare_power_flow, load_raw, read_dyr, read_raw_machines)
+    XDSS_POSITION, _machine_short_circuit, _tokens, compare_power_flow, load_raw, read_dyr, read_raw_machines)
 
 DATA = Path(__file__).parent / "data"
 
@@ -27,6 +27,41 @@ def test_raw_machine_records_v33():
     assert g30.mbase == pytest.approx(275.0)
     assert (g30.zr, g30.zx) == (pytest.approx(1.4e-3), pytest.approx(7.92e-3))
     assert g30.wmod is None          # record ends before WMOD
+
+
+def test_raw_machine_records_v33_with_all_owner_fields(tmp_path):
+    # A full version 33 generator record has 28 fields: I, ID, PG, QG, QT, QB, VS, IREG, MBASE,
+    # ZR, ZX, RT, XT, GTAP, STAT, RMPCT, PT, PB, O1, F1, O2, F2, O3, F3, O4, F4, WMOD, WPF.
+    # WMOD is the 27th field (index 26 = MBASE index 8 + 18), right after F4.
+    extra = {"30": ",   2,0.0000,   3,0.0000,   4,1.0000, 2, 1.0000",    # wind/PV control mode, F4 = 1.0
+             "31": ",   2,0.0000,   3,0.0000,   4,1.0000, 0, 1.0000"}    # ordinary machine, F4 = 1.0
+    lines, in_gen, seen = [], False, set()
+    for ln in (DATA / "ieee39.raw").read_text().splitlines():
+        u = ln.upper()
+        if "BEGIN GENERATOR DATA" in u:
+            in_gen = True
+        elif "END OF GENERATOR DATA" in u:
+            in_gen = False
+        elif in_gen:
+            t = _tokens(ln)
+            if t and t[0] in extra and t[1].strip("'").strip() == "1":
+                ln += extra[t[0]]
+                assert len(_tokens(ln)) == 28
+                seen.add(t[0])
+        lines.append(ln)
+    assert seen == set(extra)
+    p = tmp_path / "full_v33.raw"
+    p.write_text("\n".join(lines) + "\n")
+    _, _, gens = read_raw_machines(p)
+    g30 = next(g for g in gens if g.bus == 30)
+    g31 = next(g for g in gens if g.bus == 31)
+    assert g30.wmod == 2 and g31.wmod == 0
+    assert g30.mbase == pytest.approx(275.0) and g30.zx == pytest.approx(7.92e-3)
+    # WMOD = 2 is an inverter-based resource: no fault current. F4 = 1.0 must not be read as WMOD.
+    assert _machine_short_circuit(g30, None, (30, "1"), 0.2)[1] is False
+    label, is_source, x, _ = _machine_short_circuit(g31, None, (31, "1"), 0.2)
+    assert is_source is True and label == "raw ZX" and x == pytest.approx(0.29779)
+    assert all(g.wmod is None for g in gens if g.bus not in (30, 31))   # unchanged records end before WMOD
 
 
 def test_raw_machine_records_v35_layout():

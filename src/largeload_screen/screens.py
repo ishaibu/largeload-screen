@@ -490,9 +490,18 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
             result.dynamic_skipped = f"No site trips for a fault at {d.describe(fb)}; nothing to disconnect in 'trip' mode."
             continue
         loc = info.get(fb, {"kind": "bus", "bus": fb})
-        ev = simulate_load_loss(model, sites, trip_ids, fb, result.settings.clearing_time_s, dyn_settings,
-                                pf_voltages=pf_v, fault_line=loc if loc["kind"] == "line" else None,
-                                fault_label=d.describe(fb))
+        try:
+            ev = simulate_load_loss(model, sites, trip_ids, fb, result.settings.clearing_time_s, dyn_settings,
+                                    pf_voltages=pf_v, fault_line=loc if loc["kind"] == "line" else None,
+                                    fault_label=d.describe(fb))
+        except InputError as err:
+            # Skip only an auto-picked line fault whose line is not a plain line in the dynamic case
+            # (for example a transformer there); other errors apply to every event, so stop with them.
+            if fault_bus is not None or loc["kind"] != "line" or "is not in the dynamic case" not in str(err):
+                raise
+            result.notes.append(f"Screen 4: the event at {d.describe(fb)} was not simulated ({err})")
+            result.dynamic_skipped = result.dynamic_skipped or f"No event could be simulated: {err}"
+            continue
         if ev.bess and dyn_settings.bess_compare and ev.completed:
             _compare_without_bess(ev, model, sites, trip_ids, fb, result, dyn_settings, pf_v, loc, d)
         ev.notes.append(
@@ -506,6 +515,8 @@ def run_dynamic(model, sites: list[Site], result: ScreenResult, dyn_settings=Non
                 f"most {ev.pf_max_dv_vs_screen1_pu:.4f} pu at any bus.")
         result.dynamics.append(ev)
     result.dynamic = result.dynamics[0] if result.dynamics else None
+    if result.dynamics and result.dynamic_skipped.startswith("No event could be simulated"):
+        result.dynamic_skipped = ""
 
 
 def _plain_settings(d: dict) -> dict:

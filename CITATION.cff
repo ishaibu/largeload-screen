@@ -6,8 +6,8 @@ authors:
   - family-names: Ibrahim
     given-names: Shaibu
     orcid: "https://orcid.org/0009-0009-5942-9702"
-version: 0.3.0
-date-released: "2026-12-09"
+version: 0.3.1
+date-released: "2026-12-23"
 doi: 10.5281/zenodo.24873744
 identifiers:
   - type: doi
@@ -19,6 +19,9 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.24963490
     description: Version 0.2.0
+  - type: doi
+    value: 10.5281/zenodo.25013477
+    description: Version 0.3.0
 license: GPL-3.0-or-later
 repository-code: "https://github.com/ishaibu/largeload-screen"
 keywords:

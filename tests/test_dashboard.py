@@ -46,7 +46,9 @@ def test_html_round_trip_and_no_external_resources(ieee39):
     model, sites, res = ieee39
     html = render_dashboard(dashboard_data(model, sites, res))
     assert _embedded(html)["s3"]["worst_fault_bus"] == res.common.worst_fault_bus
-    assert "http://" not in html and "https://" not in html      # works offline, nothing fetched
+    # Works offline, nothing fetched: the only web address is the footer's DOI link (a link, not a resource).
+    rest = html.replace('href="https://doi.org/10.5281/zenodo.24873744"', "")
+    assert "http://" not in rest and "https://" not in rest
     assert html.startswith("<!DOCTYPE html>")
 
 
@@ -80,7 +82,9 @@ def test_footer_follows_suite_rule(ieee39):
     html = render_dashboard(dashboard_data(model, sites, res))
     line = (f"Screening only \u00b7 LargeLoad-Screen v{__version__} \u00b7 Developed by Shaibu Ibrahim, P.E. "
             "\u00b7 Cite: doi:10.5281/zenodo.24873744 \u00b7 GPL-3.0-or-later")
-    assert f'<footer class="foot">{line.replace(chr(39), "&#x27;")}</footer>' in html
+    doi = "doi:10.5281/zenodo.24873744"
+    linked = line.replace(doi, f'<a href="https://doi.org/10.5281/zenodo.24873744" target="_blank" rel="noopener">{doi}</a>')
+    assert f'<footer class="foot">{linked}</footer>' in html
 
 
 def test_computed_layout_for_raw_case():
@@ -322,3 +326,32 @@ def test_cli_return_curves_and_open_option(tmp_path, monkeypatch):
     assert r["mw_returned"] > 0 and r["returns"] and r["f_min_after_return_hz"] is not None
     assert any(s["curve"] for s in d["sites"])
     assert main(["run", "ieee39", "--sites", str(data / "ieee39_sites_example.csv"), "--open"]) == 2
+
+
+def test_site_strength_shows_exposure_next_to_scr(ieee39):
+    model, sites, res = ieee39
+    page = render_dashboard(dashboard_data(model, sites, res))
+    assert "Faults that trip it" in page and "SCR is not ride-through" in page
+
+
+def test_builtin_note_on_branch_23_36(ieee39):
+    model, _, _ = ieee39
+    assert any("23-36" in n and "transformer" in n for n in model.notes)
+
+
+def test_colab_notebook_is_valid():
+    import json
+    nb = json.loads((Path(__file__).parents[1] / "examples" / "colab_quickstart.ipynb").read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+    assert "largeload-screen>=0.3.1" in code and "largeload-screen run ieee39" in code
+    for c in nb["cells"]:
+        if c["cell_type"] == "code":
+            assert c["outputs"] == []        # shipped without outputs
+
+
+def test_footer_doi_is_a_link(ieee39):
+    model, sites, res = ieee39
+    page = render_dashboard(dashboard_data(model, sites, res))
+    assert '<a href="https://doi.org/10.5281/zenodo.24873744"' in page
+    assert ">doi:10.5281/zenodo.24873744</a>" in page

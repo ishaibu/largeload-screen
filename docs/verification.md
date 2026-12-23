@@ -83,6 +83,9 @@ Issues found and fixed while building the import, each now covered by a case abo
 - X''d values read from `ieee14.dyr` equal the values ANDES reads from the same file.
 - MBASE, ZR and ZX are read from `.raw` generator records in both the version 33 and
   version 35 layouts.
+- WMOD is read from full 28-field version 33 generator records (I, ID, PG, QG, QT, QB, VS,
+  IREG, MBASE, ZR, ZX, RT, XT, GTAP, STAT, RMPCT, PT, PB, O1, F1 to O4, F4, WMOD, WPF): a record
+  with WMOD = 2 is not counted as a fault source, and a record with F4 = 1.0 and WMOD = 0 is.
 
 ## 5. Screen 3 common-mode trip (tests/test_dynamics.py)
 
@@ -134,6 +137,14 @@ middle of lines (simulated at a temporary bus that splits the line): for lines 4
 in the test, and recorded for eight lines, the differences are 0.006 to 0.018 pu, all with
 Screen 2 lower. As machine fluxes decay, the
 time-domain dip deepens by up to 0.08 pu within 20 ms; the tool notes this limitation.
+
+**Fault clearing (since 0.3.1).** On the IEEE 14-bus case, the fault at the middle of line
+12–13 (site B, 5 MW, trips) now clears: the frequency settles at 60.033 Hz against a hand
+estimate of 60.038 Hz. In 0.3.0 the temporary bus stayed at 0 V after clearing and the
+frequency settled at 59.521 Hz. All 30 IEEE 14-bus faults (14 buses, 16 line midpoints) and
+all 34 IEEE 39-bus line-midpoint faults that exist as lines in the dynamic case complete in
+fault mode. If a faulted bus stays below 0.5 pu from 0.5 s after clearing, the event is
+reported as not completed.
 
 ## 8. Load return from backup (tests/test_dynamics.py)
 

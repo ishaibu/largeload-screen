@@ -69,6 +69,8 @@ SYNC_MODELS = ("GENROU", "GENCLS")
 BESS_ENERGY_H = 1.0                   # ESD1 energy at rating, hours (not limiting in these runs)
 MAX_GRID_BESS = 5
 EVENT_MODELS = ("Toggle", "Toggler", "Alter", "Fault")
+FAULT_CHECK_S = 0.5      # after clearing, time allowed for the faulted bus voltage to recover
+FAULT_STUCK_PU = 0.5     # below this for the whole time after FAULT_CHECK_S: the fault did not clear
 BUILTIN_DYN = {"ieee39": "ieee39/ieee39_full.xlsx"}
 MAP_BUS_LIMIT = 400
 
@@ -322,6 +324,8 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
             raise InputError(f"ANDES could not set up the dynamic case: {err}") from None
     if not ok:
         raise InputError("The dynamic case's power flow does not solve with the sites added.")
+    if settings.mode == "fault":
+        _restore_fault_bus_angle(ss)
 
     f0 = float(ss.config.freq)
     mw_tripped = float(sum(ss.PQ.Ppf.v[ss.PQ.idx.v.index(i)] for i in trip_loads)) * ss.config.mva \
@@ -385,8 +389,8 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
                    "exciter or load at a limit). Results are not reliable: reduce the site MW or check the "
                    "dynamic data.")
     elif not reached_end:
-        why = getattr(ss.TDS, "err_msg", "") or "numerical failure or instability"
-        message = f"The simulation stopped early at t = {t[-1] if len(t) else 0:.3f} s ({why})."
+        why = _plain_stop_reason(getattr(ss.TDS, "err_msg", "") or "")
+        message = f"The simulation stopped early at t = {t[-1] if len(t) else 0:.3f} s: {why}"
     elif not completed:
         message = "ANDES reported a problem during the simulation; results are not reliable."
     else:
@@ -435,6 +439,8 @@ def simulate_load_loss(model, sites, trip_ids: list[str], fault_bus, clearing_ti
             drop = v_before - v[after_back].min(axis=0)
             j = int(np.argmax(drop))
             res.v_drop_on_return_pu, res.v_drop_on_return_bus = float(drop[j]), buses[j]
+    if settings.mode == "fault" and res.completed:
+        _check_fault_cleared(res, ss, t, t_clear)
     live = np.concatenate([np.asarray(g.u.v) > 0 for g in sync])
     res.angle_spread_max_deg = float(np.degrees(np.ptp(delta[:, live], axis=1).max()))
     site_buses = sorted({_bus_key(s.bus) for s in sites})
@@ -469,6 +475,86 @@ def _add_bess(ss, u: dict, n: int, vn: dict, deadband_hz: float, respond: bool) 
                         ddn=(1.0 / (u["droop_pct"] / 100.0 * fn)) if respond else 0.0,   # pu (rating) per Hz
                         pmx=1.0, ialim=1.0, recflag=0,          # limits at rating; no voltage or frequency trip
                         En=rating * BESS_ENERGY_H, SOCinit=0.5))
+
+
+def _plain_stop_reason(err: str) -> str:
+    """Say in plain words why ANDES stopped (its own messages name settings the user cannot change here)."""
+    e = err.lower()
+    if "stability criteria" in e:
+        return ("ANDES stopped the run because the rotor angles of two synchronous machines moved more than "
+                "180 degrees apart. This usually means loss of synchronism, but it can also come from a numerical "
+                "problem with a bolted fault at or next to a generator bus; treat this event as not simulated.")
+    if "time step reduced to zero" in e or "convergence" in e:
+        return ("the solver could not find a solution at the next time step (for example right after the fault "
+                "cleared); the results after this time are not available.")
+    return f"numerical failure or instability ({err})." if err else "numerical failure or instability."
+
+
+def _restore_fault_bus_angle(ss) -> None:
+    """At fault clearing, start the faulted bus angle from its neighbours.
+
+    ANDES restores the pre-fault voltage magnitudes when a fault clears, but not the bus angles.
+    While the fault is on, the faulted bus has almost no voltage, so its angle is undefined and
+    can drift far from its neighbours. Newton's method can then converge to a false solution in
+    which the faulted bus stays at 0 V after clearing (a bus with no load or generation satisfies
+    its power balance at 0 V). This happened with a line fault at a temporary bus. Starting the
+    angle from the admittance-weighted mean of the neighbouring bus angles avoids it.
+    """
+    fault = ss.Fault
+    callback = fault.tc.callback
+
+    def clear(is_time):
+        acted = callback(is_time)
+        if acted:
+            for i in range(fault.n):
+                if is_time[i] and fault.u.v[i] == 1:
+                    _set_angle_from_neighbours(ss, fault.bus.v[i])
+        return acted
+
+    fault.tc.callback = clear
+
+
+def _set_angle_from_neighbours(ss, bus) -> None:
+    ids = list(ss.Bus.idx.v)
+    if bus not in ids:
+        return
+    ln, y, ang = ss.Line, ss.dae.y, ss.Bus.a.a
+    num = den = 0.0
+    for i in range(ln.n):
+        if ln.u.v[i] <= 0:
+            continue
+        b1, b2 = ln.bus1.v[i], ln.bus2.v[i]
+        other = b2 if b1 == bus else (b1 if b2 == bus else None)
+        if other is None or other == bus:
+            continue
+        z = abs(complex(ln.r.v[i], ln.x.v[i]))
+        w = 1.0 / z if z > 1e-9 else 1e9
+        num += w * y[ang[ids.index(other)]]
+        den += w
+    if den > 0:
+        y[ang[ids.index(bus)]] = num / den
+
+
+def _check_fault_cleared(res, ss, t, t_clear: float) -> None:
+    """Mark the event not completed if the faulted bus stays near 0 V after clearing."""
+    later = t >= t_clear + FAULT_CHECK_S
+    if not later.any():
+        return
+    ids = list(ss.Bus.idx.v)
+    fidx = list(ss.Fault.idx.v)
+    if "LLS_FAULT" not in fidx:
+        return
+    fb = ss.Fault.bus.v[fidx.index("LLS_FAULT")]
+    if fb not in ids:
+        return
+    v_fault = ss.dae.ts.y[later, ss.Bus.v.a[ids.index(fb)]]
+    if float(np.max(v_fault)) < FAULT_STUCK_PU:
+        res.completed = False
+        res.message = (f"The fault did not clear in the simulation: the voltage at the fault location stayed below "
+                       f"{FAULT_STUCK_PU:g} pu after the clearing time. The results of this event are not valid; "
+                       "try --dyn-mode trip for this event.")
+        res.f_end_hz = math.nan
+        res.v_end_max_pu, res.v_end_max_bus = math.nan, None
 
 
 def _plain_bus(b):

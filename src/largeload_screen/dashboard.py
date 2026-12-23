@@ -37,7 +37,15 @@ MAP_W = 1000.0
 LICENSE = "GPL-3.0-or-later"
 #: Citation shown in the footer: the Zenodo DOI for all versions (resolves to the latest).
 CITE = "doi:10.5281/zenodo.24873744"
+CITE_URL = "https://doi.org/10.5281/zenodo.24873744"   # opens the tool's Zenodo page
 SHARED_LAYOUT = "layout_ieee39.yaml"
+
+
+def _footer_html(text: str) -> str:
+    """The footer for the page: the DOI is a link to the tool's Zenodo page."""
+    html = escape(text)
+    link = f'<a href="{CITE_URL}" target="_blank" rel="noopener">{escape(CITE)}</a>'
+    return html.replace(escape(CITE), link, 1)
 
 
 def footer_text() -> str:
@@ -207,7 +215,7 @@ def render_dashboard(data: dict) -> str:
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
     title = f"LargeLoad-Screen dashboard - {escape(str(data['network']))}"
     return (_HTML.replace("__TITLE__", title)
-                 .replace("__FOOTER__", escape(data.get("footer", footer_text())))
+                 .replace("__FOOTER__", _footer_html(data.get("footer", footer_text())))
                  .replace("__CSS__", _CSS)
                  .replace("__JS__", _JS)
                  .replace("__DATA__", payload))
@@ -530,6 +538,7 @@ body:not(.v-overview) .card{padding:5px 12px}body:not(.v-overview) .card .v{font
 .s4g{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}
 .nt{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)}
 .foot{color:var(--muted);font-size:12px;padding:6px 22px 18px;overflow-wrap:anywhere}
+.foot a{color:var(--accent)}
 .mapbox{position:relative;height:clamp(300px,58vh,560px);border-radius:10px;background:var(--card);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
 .mapbox svg{width:100%;height:100%;display:block;cursor:grab}.mapbox svg.drag{cursor:grabbing}
 .mz{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:6px;z-index:2}
@@ -735,7 +744,7 @@ function kpis(){flagged=S1.filter(function(r){return r.flag==='flag';}).length;w
  S1.some(function(r){return r.flag==='rerun';})?['Screen 1 flags','rerun','sites edited: needs the power flow','']:['Screen 1 flags',flagged+' / '+watched,'flag / watch',flagged?'vw':(watched?'wk':'ok')],
  ['Worst single fault',has3?fmtI(worstMW)+' MW':'none',has3?(fshort(S3.worst_fault_bus)+': '+S3.worst_sites.join(', ')):'no fault trips a site',has3?(S3.loss_limit_mw!=null&&worstMW>S3.loss_limit_mw?'vw':'wk'):'ok'],
  ['Faults tripping 2+ sites',S3?S3.faults_tripping_multiple_sites:'n/a','of '+S2.fault_buses.length+' faults',S3&&S3.faults_tripping_multiple_sites?'wk':'ok'],
- ['Frequency peak',E0?fmt(E0.f_max_hz,3)+' Hz':'not run',E0?((edited?'run\'s sites; ':'worst event; ')+'settled '+fmt(E0.f_end_hz,3)+' Hz'):'Screen 4 skipped',''],
+ ['Frequency peak',E0?fmt(E0.f_max_hz,3)+' Hz':'not run',E0?(!E0.completed?'worst event did not complete; see Load-loss dynamics':((edited?'run\'s sites; ':'worst event; ')+'settled '+fmt(E0.f_end_hz,3)+' Hz')):'Screen 4 skipped',E0&&!E0.completed?'vw':''],
  ['Highest voltage',E0?fmt(E0.v_max_post_pu,3)+' pu':'not run',E0&&E0.v_max_post_bus!=null?('after clearing, bus '+E0.v_max_post_bus):'',E0&&E0.v_max_post_pu>1.1?'wk':'']
  ].forEach(function(c){box.appendChild(el('div',{'class':'card',title:c[0]+': '+c[1]+(c[2]?' ('+c[2]+')':'')},'<div class="k">'+esc(c[0])+'</div><div class="v '+c[3]+'">'+esc(c[1])+'</div><div class="s">'+esc(c[2])+'</div>'));});}
 kpis();
@@ -909,15 +918,16 @@ function wireAdd(){var a=q('#addhere');if(a)a.addEventListener('click',function(
 /* ---------------- Screen 1 ---------------- */
 function s1(){
  var on=S1.some(function(r){return r.onsite_mw;});
- var h=['<table><thead><tr><th>Site</th><th class="n">Bus</th><th class="n">MW</th>'+(on?'<th class="n" title="Onsite solar + BESS output">Onsite MW</th><th class="n" title="MW the grid loses if the site trips">Lost if it trips MW</th>':'')+'<th class="n">SC MVA</th><th class="n">X/R</th><th class="n">SCR</th>',
+ var h=['<table><thead><tr><th>Site</th><th class="n">Bus</th><th class="n">MW</th>'+(on?'<th class="n" title="Onsite solar + BESS output">Onsite MW</th><th class="n" title="MW the grid loses if the site trips">Lost if it trips MW</th>':'')+'<th class="n">SC MVA</th><th class="n">X/R</th><th class="n">SCR</th><th class="n" title="Faults in Screen 2 that trip this site">Faults that trip it</th>',
   '<th class="n">dV/dP %/100 MW</th><th class="n">dV/dQ %/100 Mvar</th><th class="n">V before pu</th><th class="n">dV inst. %</th><th class="n">dV trip at site %</th>',
   '<th class="n">dV trip max %</th><th class="n">at bus</th><th>Flag</th></tr></thead><tbody>'];
  function pfv(v,d){return v==null?'<span class="sub">rerun</span>':fmt(v,d);}
- S1.forEach(function(r){h.push('<tr><td>'+esc(r.site_id)+'</td><td class="n">'+esc(r.bus)+'</td><td class="n">'+fmtI(r.p_mw)+'</td>'+(on?'<td class="n">'+fmtI(r.onsite_mw||0)+'</td><td class="n">'+fmtI(r.trip_mw)+'</td>':'')+'<td class="n">'+fmtI(r.scmva)+
-  '</td><td class="n">'+fmt(r.x_over_r,1)+'</td><td class="n">'+fmt(r.scr_load,1)+'</td><td class="n">'+pfv(r.dv_dp_pct_per_100mw,2)+'</td><td class="n">'+pfv(r.dv_dq_pct_per_100mvar,2)+
+ var nF=S2.fault_buses.length;
+ S1.forEach(function(r,k){var nt=(S2.trips[k]||[]).reduce(function(a,b){return a+b;},0);h.push('<tr><td>'+esc(r.site_id)+'</td><td class="n">'+esc(r.bus)+'</td><td class="n">'+fmtI(r.p_mw)+'</td>'+(on?'<td class="n">'+fmtI(r.onsite_mw||0)+'</td><td class="n">'+fmtI(r.trip_mw)+'</td>':'')+'<td class="n">'+fmtI(r.scmva)+
+  '</td><td class="n">'+fmt(r.x_over_r,1)+'</td><td class="n">'+fmt(r.scr_load,1)+'</td><td class="n">'+nt+' of '+nF+(nF?' ('+fmt(100*nt/nF,0)+'%)':'')+'</td><td class="n">'+pfv(r.dv_dp_pct_per_100mw,2)+'</td><td class="n">'+pfv(r.dv_dq_pct_per_100mvar,2)+
   '</td><td class="n">'+pfv(r.v_pre_pu,3)+'</td><td class="n">'+fmt(r.dv_inst_pct,2)+'</td><td class="n">'+pfv(r.dv_trip_poi_pct,2)+'</td><td class="n">'+pfv(r.dv_trip_max_pct,2)+
   '</td><td class="n">'+(r.dv_trip_max_bus==null?'':esc(r.dv_trip_max_bus))+'</td><td><span class="pill '+(r.flag==='rerun'?'':r.flag)+'">'+r.flag+'</span></td></tr>');});
- h.push('</tbody></table>');q('#s1tab').innerHTML=h.join('')+(on?'<p class="hint" style="margin-top:6px">MW is the site\'s load; onsite is its solar and BESS output behind the meter; the grid loses the last column if the site trips (see Method &amp; notes).</p>':'')+(S1.some(function(r){return r.flag==='rerun';})?'<p class="hint" style="margin-top:6px"><b>rerun</b>: the sites were edited in this page. The power-flow columns (dV/dP, dV/dQ, voltage before, steady-state change after a trip, and the flag) need the full power flow; download the sites file and rerun. Short-circuit MVA, X/R, SCR and the instantaneous change are recomputed here.</p>':'');}
+ h.push('</tbody></table>');q('#s1tab').innerHTML=h.join('')+'<p class="hint" style="margin-top:6px"><b>SCR is not ride-through.</b> SCR describes how strong the grid is at the site. Whether a site trips depends on where the fault is and how deep the dip is at the site (Screen 2): a site with a high SCR can still trip for many faults.</p>'+(on?'<p class="hint" style="margin-top:6px">MW is the site\'s load; onsite is its solar and BESS output behind the meter; the grid loses the last column if the site trips (see Method &amp; notes).</p>':'')+(S1.some(function(r){return r.flag==='rerun';})?'<p class="hint" style="margin-top:6px"><b>rerun</b>: the sites were edited in this page. The power-flow columns (dV/dP, dV/dQ, voltage before, steady-state change after a trip, and the flag) need the full power flow; download the sites file and rerun. Short-circuit MVA, X/R, SCR and the instantaneous change are recomputed here.</p>':'');}
 function s1chart(){
  var rows=S1,W=Math.min(boxW('#s1chart'),980),lab=Math.min(90,W*0.2),bh=24,H=rows.length*bh+46,end=Math.min(110,W*0.22),
   mx=Math.max(SET.dv_flag_pct*1.2,Math.max.apply(null,rows.map(function(r){return Math.max(Math.abs(r.dv_trip_poi_pct||0),Math.abs(r.dv_trip_max_pct||0),Math.abs(r.dv_inst_pct));})))*1.05;
@@ -1040,8 +1050,8 @@ function s4(){
  q('#evhint').innerHTML=(EV.length>1?'Event 1 is the worst fault. Select event 2'+(EV.length>2?' or '+EV.length:'')+' to compare'+(distinct?'; each event trips a different group of sites':'')+'. ':'')+'The playback starts automatically: pause it with \u275a\u275a, drag the slider, or change the speed.';
  var anyBack=EV.some(function(e){return e.r.returns&&e.r.returns.length;}),anyB=EV.some(function(e){return e.r.f_end_no_bess_hz!=null;});
  var h=['<table><thead><tr><th>Event</th><th>Fault</th><th class="n">MW tripped</th><th>Sites</th><th class="n">f peak Hz</th><th class="n">f settled Hz</th><th class="n">RoCoF Hz/s</th><th class="n">V max after clearing</th>'+(anyBack?'<th class="n">MW back</th><th class="n">f min after return</th>':'')+(anyB?'<th class="n" title="How much the BESS lowered the settled frequency rise">BESS effect</th>':'')+'<th class="n">Angle spread</th><th>Status</th></tr></thead><tbody>'];
- EV.forEach(function(e,k){var R=e.r;h.push('<tr data-k="'+k+'" style="cursor:pointer"><td>'+(k+1)+'</td><td>'+esc(fshort(R.fault_bus))+'</td><td class="n">'+fmtI(R.mw_tripped)+'</td><td>'+esc(R.sites_tripped.join(', '))+'</td><td class="n">'+fmt(R.f_max_hz,3)+'</td><td class="n">'+fmt(R.f_end_hz,3)+
-  '</td><td class="n">'+fmt(R.rocof_max_hz_s,3)+'</td><td class="n">'+fmt(R.v_max_post_pu,3)+' pu (bus '+esc(R.v_max_post_bus)+')</td>'+(anyBack?'<td class="n">'+fmtI(R.mw_returned||0)+'</td><td class="n">'+(R.returns&&R.returns.length?fmt(R.f_min_after_return_hz,3):'-')+'</td>':'')+(anyB?'<td class="n">'+(R.f_end_no_bess_hz!=null?fmt((R.f_end_no_bess_hz-R.f_end_hz)*1000,1)+' mHz':'-')+'</td>':'')+'<td class="n">'+fmt(R.angle_spread_max_deg,1)+'°</td><td>'+(R.completed?'<span class="pill ok">completed</span>':'<span class="pill flag">not completed</span>')+'</td></tr>');});
+ EV.forEach(function(e,k){var R=e.r;h.push('<tr data-k="'+k+'" style="cursor:pointer"><td>'+(k+1)+'</td><td>'+esc(fshort(R.fault_bus))+'</td><td class="n">'+fmtI(R.mw_tripped)+'</td><td>'+esc(R.sites_tripped.join(', '))+'</td><td class="n">'+fmt(R.f_max_hz,3)+'</td><td class="n">'+(R.completed?fmt(R.f_end_hz,3):'-')+
+  '</td><td class="n">'+fmt(R.rocof_max_hz_s,3)+'</td><td class="n">'+fmt(R.v_max_post_pu,3)+' pu'+(R.v_max_post_bus!=null?' (bus '+esc(R.v_max_post_bus)+')':'')+'</td>'+(anyBack?'<td class="n">'+fmtI(R.mw_returned||0)+'</td><td class="n">'+(R.returns&&R.returns.length?fmt(R.f_min_after_return_hz,3):'-')+'</td>':'')+(anyB?'<td class="n">'+(R.f_end_no_bess_hz!=null?fmt((R.f_end_no_bess_hz-R.f_end_hz)*1000,1)+' mHz':'-')+'</td>':'')+'<td class="n">'+fmt(R.angle_spread_max_deg,1)+'°</td><td>'+(R.completed?'<span class="pill ok">completed</span>':'<span class="pill flag">not completed</span>')+'</td></tr>');});
  h.push('</tbody></table>');q('#s4tab').innerHTML=h.join('');if(EV.length<2)q('#s4cmp').style.display='none';
  qa('#s4tab tr[data-k]').forEach(function(tr){tr.addEventListener('click',function(){pickEvent(+tr.dataset.k);window.scrollTo({top:0,behavior:REDUCED?'auto':'smooth'});});});
  q('#pp').addEventListener('click',function(){playing?stopPlay():startPlay();});
@@ -1058,10 +1068,10 @@ function setEvent(k){curEv=k;var E=EV[k],R=E.r;
  var back=R.returns&&R.returns.length?' Back from backup: <b>'+fmtI(R.mw_returned)+' MW</b> ('+R.returns.map(function(x){return esc(x[0])+' at '+x[1]+' s';}).join(', ')+').':'';
  h.push('<p style="margin:2px 0 6px">'+(R.mode==='fault'?('Three-phase fault at <b>'+esc(fname(R.fault_bus))+'</b> at t = 1 s, cleared in '+R.clearing_time_s+' s; '):('No fault simulated; the sites that trip for a fault at <b>'+esc(fname(R.fault_bus))+'</b>: '))+
   '<b>'+fmtI(R.mw_tripped)+' MW</b> disconnected at t = 1 s ('+esc(R.sites_tripped.join(', ')||'none')+').'+back+' Loads: constant '+esc(R.load_model)+'.</p>');
- h.push('<div class="dgrid"><div><span>Frequency peak</span><b>'+fmt(R.f_max_hz,3)+' Hz</b></div><div><span>Settled</span><b>'+fmt(R.f_end_hz,3)+' Hz</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">hand est. '+fmt(R.f0_hz+R.df_end_hand_hz,3)+'</span></div>'+
+ h.push('<div class="dgrid"><div><span>Frequency peak</span><b>'+fmt(R.f_max_hz,3)+' Hz</b></div><div><span>Settled</span><b>'+(isFinite(R.f_end_hz)&&R.f_end_hz!=null?fmt(R.f_end_hz,3)+' Hz':'not completed')+'</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">hand est. '+fmt(R.f0_hz+R.df_end_hand_hz,3)+'</span></div>'+
   '<div><span>Largest RoCoF</span><b>'+fmt(R.rocof_max_hz_s,3)+' Hz/s</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">hand est. '+fmt(R.rocof_hand_hz_s,3)+'</span></div>'+
-  '<div><span>Highest V after clearing</span><b>'+fmt(R.v_max_post_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_max_post_bus)+'</span></div>'+
-  '<div><span>Highest V at end</span><b>'+fmt(R.v_end_max_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_end_max_bus)+'</span></div><div><span>Rotor-angle spread</span><b>'+fmt(R.angle_spread_max_deg,1)+'°</b></div>'+
+  '<div><span>Highest V after clearing</span><b>'+fmt(R.v_max_post_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">'+(R.v_max_post_bus!=null?'bus '+esc(R.v_max_post_bus):'')+'</span></div>'+
+  '<div><span>Highest V at end</span><b>'+(isFinite(R.v_end_max_pu)&&R.v_end_max_pu!=null?fmt(R.v_end_max_pu,3)+' pu':'not completed')+'</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">'+(R.v_end_max_bus!=null?'bus '+esc(R.v_end_max_bus):'')+'</span></div><div><span>Rotor-angle spread</span><b>'+fmt(R.angle_spread_max_deg,1)+'°</b></div>'+
   (R.returns&&R.returns.length?'<div><span>Lowest f after return</span><b>'+fmt(R.f_min_after_return_hz,3)+' Hz</b></div><div><span>Voltage drop on return</span><b>'+fmt(R.v_drop_on_return_pu,3)+' pu</b> <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">bus '+esc(R.v_drop_on_return_bus)+'</span></div>':'')+'</div>');
  if(R.bess&&R.bess.length){var dd=D.dyn&&D.dyn.bess_deadband_hz!=null?fmt(D.dyn.bess_deadband_hz*1000,0)+' mHz':'';
   var cmp=R.f_end_no_bess_hz!=null&&isFinite(R.f_end_no_bess_hz),sub=function(t){return ' <span class="sub" style="display:inline;text-transform:none;letter-spacing:0">'+t+'</span>';};

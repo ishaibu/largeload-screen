@@ -5,9 +5,10 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](https://pypi.org/project/largeload-screen/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-green)](https://github.com/ishaibu/largeload-screen/blob/main/LICENSE)
 [![Demo](https://img.shields.io/badge/demo-open%20in%20browser-0a9396)](https://ishaibu.github.io/largeload-screen/demo/)
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ishaibu/largeload-screen/blob/main/examples/colab_quickstart.ipynb)
 [![Software DOI](https://img.shields.io/badge/software%20DOI-10.5281%2Fzenodo.24873744-blue)](https://doi.org/10.5281/zenodo.24873744)
 
-Free, open-source interconnection screening for **large loads such as data centers**.
+Open-source interconnection screening for **large loads such as data centers**.
 
 Large computational loads can drop off the grid together when a transmission fault
 depresses the voltage, for example when their UPS (uninterruptible power supply)
@@ -21,11 +22,14 @@ risk sits before detailed studies start:
 | 3. Common-mode trip | How many MW can one fault trip across several sites at once, net of their onsite solar and batteries? |
 | 4. Load-loss dynamics | What do frequency and voltage do when that happens, and when the demand comes back? How much does a battery's frequency response help? (time-domain simulation with ANDES) |
 
-> **Version 0.3.0.** [Live demo dashboard](https://ishaibu.github.io/largeload-screen/demo/)
+> **Version 0.3.1.** [Live demo dashboard](https://ishaibu.github.io/largeload-screen/demo/)
 > (IEEE 39-bus example with four illustrative data centers, two with onsite solar and two with
 > batteries, plus a 200 MW grid battery; edit the sites right in the page).
-> New: onsite solar and battery energy storage (BESS) at the sites, BESS frequency response in
-> Screen 4, and an Auto / Light / Dark switch in the dashboard.
+> New in 0.3.0: onsite solar and battery energy storage (BESS) at the sites, BESS frequency
+> response in Screen 4, and an Auto / Light / Dark switch in the dashboard. 0.3.1 fixes Screen 4
+> fault clearing at buses without load or generation, and adds a
+> [Google Colab notebook](https://colab.research.google.com/github/ishaibu/largeload-screen/blob/main/examples/colab_quickstart.ipynb)
+> to run the tool in your browser with nothing to install.
 
 <p align="center"><a href="https://ishaibu.github.io/largeload-screen/demo/"><img src="https://raw.githubusercontent.com/ishaibu/largeload-screen/main/docs/images/load-loss-dynamics.gif" width="760" alt="Screen 4 playback for the IEEE 39-bus example: a fault at bus 16 collapses nearby voltages, three data centers disconnect (670 MW), and the frequency chart rises to 60.19 Hz and settles near 60.13 Hz, next to the dashed trace of the same event with no battery response"></a></p>
 

@@ -64,8 +64,8 @@ By default Screen 4 also simulates the worst fault of the next two trip sets, so
 trips a different group of sites: bus 4 (480 MW, DC-A and DC-C) peaks at 60.146 Hz and settles
 at 60.091 Hz; bus 35 (430 MW, DC-B and DC-C) peaks at 60.098 Hz and settles at 60.083 Hz. The
 smaller the loss, the smaller the rise, close to in proportion. To simulate the highest-ranked
-faults even when they trip the same sites (here bus 16, 24 and 21, all 730 MW), add
-`--dyn-pick fault`. In the dashboard, the worst event plays automatically; choose another
+faults even when they trip the same sites (here bus 16, the middle of line 16-24 and bus 24,
+all 730 MW), add `--dyn-pick fault`. In the dashboard, the worst event plays automatically; choose another
 event to compare, and type a bus or site in the map's search box to find it.
 
 The hand estimate of the settled frequency (60.200 Hz) assumes constant-power loads.

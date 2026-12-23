@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.1 (2026-12-23)
+
+- Screen 4 fault clearing: when a fault clears, the faulted bus now starts from the
+  admittance-weighted angle of its neighbours. ANDES restores the pre-fault voltage magnitudes
+  but not the bus angles, and a bus with no load or generation could settle at 0 V after
+  clearing, as if the fault had stayed on. This affected line faults (simulated at a temporary
+  bus) in some PSS/E cases: on the IEEE 14-bus case, the fault at the middle of line 12-13 now
+  settles at 60.033 Hz (hand estimate 60.038 Hz) instead of 59.521 Hz. A fault at IEEE 14-bus
+  bus 13 no longer stops early. IEEE 39-bus example results are unchanged.
+- Screen 4 safety check: if the faulted bus stays below 0.5 pu from 0.5 s after the clearing
+  time, the event is reported as not completed, with the reason.
+- Screen 4: an automatically chosen line fault whose line is not a plain line in the dynamic
+  case (for example a transformer there) is skipped with a note instead of stopping the run.
+- Report: an event that did not complete no longer shows "settled n/a Hz" or "(bus None)";
+  the dashboard hides missing bus numbers.
+- Tests: full 28-field PSS/E version 33 generator records, to confirm WMOD is read after F4
+  (WMOD = 2 is not a fault source; F4 = 1.0 is not mistaken for WMOD); line-fault and bus-fault
+  clearing on the IEEE 14-bus case.
+- Screen 4 messages in plain words: when ANDES stops a simulation, the report now says what
+  happened (for example "the rotor angles of two synchronous machines moved more than 180
+  degrees apart", which usually means loss of synchronism but can also be a numerical problem
+  with a bolted fault at a generator bus) instead of ANDES's own message, which named a setting
+  that cannot be changed from LargeLoad-Screen.
+- Dashboard: an event that did not complete shows "not completed" instead of "n/a", and the
+  *Frequency peak* card says the worst event did not complete.
+- Dashboard, Site strength view: new column *Faults that trip it* (from Screen 2) next to the
+  short-circuit ratio (SCR), with a note that SCR describes grid strength at the site, not
+  ride-through: a site with a high SCR can still trip for many faults.
+- Built-in IEEE 39-bus case: a note explains that branch 23-36 is a line in the static case
+  (as in the public data) and a transformer in the ANDES dynamic case. Screens 2 and 3 are
+  unchanged.
+- New Google Colab notebook, `examples/colab_quickstart.ipynb`: run the example, read the
+  results as tables, open the dashboard, try your own sites, the onsite solar and battery
+  example, and your own PSS/E case, with nothing to install.
+- Dashboard footer: the DOI is now a link to the tool's Zenodo page.
+- README: Open in Colab badge.
+- docs/examples.md: `--dyn-pick fault` simulates bus 16, the middle of line 16-24 and bus 24.
+- Removed a pandas deprecation warning when filling in machine short-circuit data.
+
 ## 0.3.0 (2026-12-09)
 
 - Onsite solar and battery energy storage (BESS) at the sites: new optional sites columns

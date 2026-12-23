@@ -260,3 +260,76 @@ def test_line_fault_event(ieee39):
     assert d.fault_label == "line 16-17 at 50%"
     assert any("temporary bus" in n for n in d.notes)
     assert set(d.series["_bus_ids"]) == set(range(1, 40))      # the temporary bus is left out
+
+
+# ------------------------------------------------- Screen 4: fault clearing --
+
+def _ieee14_two_sites(tmp_path):
+    pytest.importorskip("pypowsybl")
+    p = tmp_path / "s.csv"
+    p.write_text("site_id,bus,p_mw,ride_through_v_pu,power_factor\nA,9,8,0.7,0.98\nB,14,5,0.8,0.98\n")
+    model, sites = load_network(str(DATA / "ieee14.raw")), read_sites(p)
+    return model, sites, run_screens(model, sites)
+
+
+def test_line_fault_at_temporary_bus_clears(tmp_path):
+    # A fault at the middle of line 12-13 trips site B (5 MW). After clearing, the voltage at the
+    # temporary bus must recover and the frequency must settle above 60 Hz, near the hand estimate.
+    model, sites, res = _ieee14_two_sites(tmp_path)
+    run_dynamic(model, sites, res, DynSettings(t_end_s=10), fault_bus="12-13@50%")
+    d = res.dynamic
+    assert d.completed, d.message
+    assert d.sites_tripped == ["B"]
+    assert d.f_end_hz > d.f0_hz
+    assert d.f_end_hz - d.f0_hz == pytest.approx(d.df_end_hand_hz, rel=0.25)
+    assert d.series["v_bus_14_pu"][-1] > 0.95 and d.v_end_max_pu > 1.0
+
+
+def test_bus_fault_at_bus_without_load_clears(tmp_path):
+    # Bus 13 has no generation; before 0.3.1 this simulation stopped early after clearing.
+    model, sites, res = _ieee14_two_sites(tmp_path)
+    run_dynamic(model, sites, res, DynSettings(t_end_s=5), fault_bus=13)
+    assert res.dynamic.completed, res.dynamic.message
+
+
+def test_fault_that_does_not_clear_is_reported(tmp_path, monkeypatch):
+    # Without the angle reset at clearing, the 12-13 line fault settles on a false solution with the
+    # temporary bus at 0 V. The check must catch it and mark the event as not completed.
+    import largeload_screen.dynamics as dyn
+    from largeload_screen.output import summary_text
+    monkeypatch.setattr(dyn, "_restore_fault_bus_angle", lambda ss: None)
+    model, sites, res = _ieee14_two_sites(tmp_path)
+    run_dynamic(model, sites, res, DynSettings(t_end_s=5), fault_bus="12-13@50%")
+    d = res.dynamic
+    assert not d.completed
+    assert "did not clear" in d.message
+    text = summary_text(res)
+    assert "did not clear" in text and "bus None" not in text and "settled n/a" not in text
+
+
+def test_auto_picked_line_fault_missing_in_dynamic_case_is_skipped(ieee39, monkeypatch):
+    # A line of the static case can be a transformer in the dynamic case (for example 23-36 in the
+    # IEEE 39-bus cases). An auto-picked event on such a line is skipped with a note, not a crash.
+    import largeload_screen.dynamics as dyn
+    model, sites, res = ieee39
+    real = dyn.simulate_load_loss
+
+    def fake(model, sites, trip_ids, fb, *a, fault_line=None, **k):
+        if fault_line is not None:
+            raise InputError(f"Line {fault_line['from']}-{fault_line['to']} (circuit 1) is not in the dynamic case.")
+        return real(model, sites, trip_ids, fb, *a, fault_line=fault_line, **k)
+
+    monkeypatch.setattr(dyn, "simulate_load_loss", fake)
+    run_dynamic(model, sites, res, DynSettings(t_end_s=5), n_events=3, pick="fault")
+    assert [d.fault_bus for d in res.dynamics] == [16, 24]
+    assert any("16-24 at 50% was not simulated" in n for n in res.notes)
+    with pytest.raises(InputError, match="not in the dynamic case"):    # a fault the user chose still stops
+        run_dynamic(model, sites, res, DynSettings(t_end_s=5), fault_bus="16-24@50%")
+
+
+def test_plain_stop_reasons():
+    from largeload_screen.dynamics import _plain_stop_reason
+    assert "loss of synchronism" in _plain_stop_reason("Violated stability criteria. To turn off, set [TDS].criteria = 0.")
+    assert "criteria = 0" not in _plain_stop_reason("Violated stability criteria. To turn off, set [TDS].criteria = 0.")
+    assert "could not find a solution" in _plain_stop_reason("Time step reduced to zero. Convergence is not likely.")
+    assert _plain_stop_reason("") == "numerical failure or instability."

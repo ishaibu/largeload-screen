@@ -72,7 +72,10 @@ def load_network(source: str, dyr: str | None = None, gen_data: str | None = Non
         model = NetworkModel(net, key.lower(), notes=[
             "Built-in IEEE 39-bus test system with ASSUMED short-circuit data (generator X''d = 0.20 pu, "
             "R/X = 0.05, rating = max MW / 0.85; slack grid 3,800 MVA). Results demonstrate the tool, "
-            "not any real system."])
+            "not any real system.",
+            "Branch 23-36 is a line in this static case (as in the public data) but a transformer in the ANDES "
+            "dynamic case used by Screen 4. Screens 2 and 3 fault the middle of it; Screen 4 cannot simulate "
+            "that fault and skips it with a note if it is picked."])
     else:
         path = Path(key)
         if not path.exists():
@@ -118,7 +121,8 @@ def _complete_source_data(model: NetworkModel) -> None:
         df = net[table]
         if "fault_source" not in df.columns:
             df["fault_source"] = default_src
-        df["fault_source"] = df["fault_source"].fillna(default_src).astype(bool)
+        col = df["fault_source"]
+        df["fault_source"] = [default_src if pd.isna(v) else bool(v) for v in col]
     g = net.gen
     for col in ("xdss_pu", "sn_mva", "rdss_ohm"):
         if col not in g.columns:
